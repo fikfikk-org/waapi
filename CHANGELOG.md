@@ -2,7 +2,13 @@
 
 Seluruh perubahan penting pada `waapi` dicatat di berkas ini.
 
-## [2.0.0] — Target Rilis V2 (di branch integrasi `v2-dev`)
+## [2.0.1]
+
+### Perbaikan
+- **Deteksi Otomatis Direktori Data Sistem (`internal/config`)**: saat `WAAPI_DATA_DIR` tidak disetel, CLI dan daemon kini memeriksa keberadaan serta aksesibilitas `/var/lib/waapi/control.sock` atau direktori `/var/lib/waapi` terlebih dahulu sebelum fallback ke `$HOME/.wa-api`, sehingga perintah CLI di non-login shell otomatis terhubung ke daemon systemd.
+- **MCP Subscription Test (`internal/mcpserver`)**: menyetel versi protokol klien `2026-07-28` dan menaikkan batas timeout pada `TestMCP_Subscriptions`.
+
+## [2.0.0] — Rilis V2
 
 ### Fitur Baru (Batch 0–16)
 - **Fondasi & Toolchain Go 1.27 (`CGO_ENABLED=0`)**: dukungan profil memori `micro`, `lean` (default), dan `classic`, `InstanceSettings` bertipe (`waapi edit --set`), logger `whatsmeow` ke `slog` ber-rate-limit, serta backup otomatis pra-v2 (`backups/pre-v2-*`).
