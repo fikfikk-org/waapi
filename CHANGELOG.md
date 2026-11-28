@@ -2,6 +2,12 @@
 
 Seluruh perubahan penting pada `waapi` dicatat di berkas ini.
 
+## [2.0.2]
+
+### Perbaikan
+- **Verifikasi Update Fallback SHA-256 (`internal/cli/update.go`)**: saat `checksums.txt.sig` mengembalikan HTTP `404`, `waapi update` mencetak peringatan dan tetap memverifikasi integritas binary melalui hash SHA-256 di `checksums.txt` (tetap menolak jika `checksums.txt` hilang, hash tidak cocok, `.sig` gagal non-404, atau tanda tangan Ed25519 tidak valid).
+- **Parsing Flag `waapi update` (`internal/cli/update.go`)**: flag seperti `--insecure-no-verify` dan `--force` kini ter-parse konsisten baik sebelum maupun sesudah target versi, termasuk format `waapi update:vX.Y.Z`.
+
 ## [2.0.1]
 
 ### Perbaikan
