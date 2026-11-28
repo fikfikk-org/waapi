@@ -13,6 +13,10 @@ import (
 
 const defaultUpdateBaseURL = "https://github.com/fikfikk-org/waapi/releases/download"
 
+// systemDataDir adalah lokasi direktori data bawaan saat waapi terpasang sebagai service systemd.
+// Didefinisikan sebagai variabel paket agar dapat diganti secara deterministik saat pengujian.
+var systemDataDir = "/var/lib/waapi"
+
 // Config menyimpan seluruh konfigurasi runtime wa-api.
 type Config struct {
 	DataDir          string // direktori data: app.db, journal.db, wa.db, control.sock, tmp/
@@ -63,7 +67,10 @@ func Load() (*Config, error) {
 	}
 	pv := ProfileDefaults(profile)
 
-	dataDir := env("WAAPI_DATA_DIR", defaultDataDir())
+	dataDir := strings.TrimSpace(os.Getenv("WAAPI_DATA_DIR"))
+	if dataDir == "" {
+		dataDir = defaultDataDir()
+	}
 	abs, err := filepath.Abs(dataDir)
 	if err != nil {
 		return nil, fmt.Errorf("resolve WAAPI_DATA_DIR: %w", err)
@@ -347,12 +354,33 @@ func (c *Config) EnsureDirs() error {
 	return nil
 }
 
-// defaultDataDir memilih lokasi data default yang masuk akal per OS.
+// defaultDataDir memilih lokasi data default: memprioritaskan direktori service sistem
+// (/var/lib/waapi) jika control.sock atau direktorinya ada dan dapat diakses, lalu fallback ke $HOME/.wa-api.
 func defaultDataDir() string {
-	if home, err := os.UserHomeDir(); err == nil {
+	if isAccessibleSystemDataDir(systemDataDir) {
+		return systemDataDir
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		return filepath.Join(home, ".wa-api")
 	}
 	return ".wa-api"
+}
+
+// isAccessibleSystemDataDir memeriksa apakah socket daemon sistem atau direktori datanya ada dan dapat diakses.
+func isAccessibleSystemDataDir(dir string) bool {
+	if strings.TrimSpace(dir) == "" {
+		return false
+	}
+	if info, err := os.Stat(filepath.Join(dir, "control.sock")); err == nil && !info.IsDir() {
+		return true
+	}
+	f, err := os.Open(dir)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	return err == nil && info.IsDir()
 }
 
 func env(key, def string) string {

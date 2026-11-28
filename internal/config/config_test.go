@@ -1,6 +1,9 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -76,4 +79,131 @@ func TestConfig_AIDefaultDanNormalisasi(t *testing.T) {
 	if zero.AITimeout != 20*time.Second || zero.AIMaxConcurrency != 2 || zero.AIBaseURL != "" {
 		t.Fatalf("Normalize nilai nol AI tidak sesuai: %+v", zero)
 	}
+}
+
+// TestConfig_DefaultDataDirFallback memverifikasi urutan penentuan DataDir:
+// WAAPI_DATA_DIR eksplisit -> /var/lib/waapi (control.sock atau direktori) -> $HOME/.wa-api.
+func TestConfig_DefaultDataDirFallback(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		t.Fatalf("gagal membaca UserHomeDir: %v", err)
+	}
+	expectedHomeDir, err := filepath.Abs(filepath.Join(home, ".wa-api"))
+	if err != nil {
+		t.Fatalf("gagal resolve expectedHomeDir: %v", err)
+	}
+
+	origSystemDir := systemDataDir
+	t.Cleanup(func() { systemDataDir = origSystemDir })
+
+	t.Run("env WAAPI_DATA_DIR tetap prioritas tertinggi", func(t *testing.T) {
+		sysDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(sysDir, "control.sock"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		customDir := filepath.Join(t.TempDir(), "custom-waapi")
+		systemDataDir = sysDir
+		t.Setenv("WAAPI_DATA_DIR", customDir)
+
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load gagal: %v", err)
+		}
+		want, _ := filepath.Abs(customDir)
+		if cfg.DataDir != want {
+			t.Fatalf("DataDir diharapkan %q, didapat %q", want, cfg.DataDir)
+		}
+	})
+
+	t.Run("memilih direktori sistem saat control.sock tersedia", func(t *testing.T) {
+		sysDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(sysDir, "control.sock"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		systemDataDir = sysDir
+		t.Setenv("WAAPI_DATA_DIR", "")
+
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load gagal: %v", err)
+		}
+		want, _ := filepath.Abs(sysDir)
+		if cfg.DataDir != want {
+			t.Fatalf("DataDir diharapkan %q, didapat %q", want, cfg.DataDir)
+		}
+	})
+
+	t.Run("memilih direktori sistem saat folder ada meski control.sock belum ada", func(t *testing.T) {
+		sysDir := t.TempDir()
+		systemDataDir = sysDir
+		t.Setenv("WAAPI_DATA_DIR", "")
+
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load gagal: %v", err)
+		}
+		want, _ := filepath.Abs(sysDir)
+		if cfg.DataDir != want {
+			t.Fatalf("DataDir diharapkan %q, didapat %q", want, cfg.DataDir)
+		}
+
+		// Pastikan Config.Normalize memakai logika fallback yang konsisten.
+		var zero Config
+		zero.Normalize()
+		if zero.DataDir != sysDir {
+			t.Fatalf("Normalize DataDir diharapkan %q, didapat %q", sysDir, zero.DataDir)
+		}
+	})
+
+	t.Run("fallback ke HOME/.wa-api saat direktori sistem tidak ada", func(t *testing.T) {
+		systemDataDir = filepath.Join(t.TempDir(), "tidak-ada")
+		t.Setenv("WAAPI_DATA_DIR", "")
+
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load gagal: %v", err)
+		}
+		if cfg.DataDir != expectedHomeDir {
+			t.Fatalf("DataDir diharapkan %q, didapat %q", expectedHomeDir, cfg.DataDir)
+		}
+	})
+
+	t.Run("fallback ke HOME/.wa-api saat path sistem berupa berkas bukan direktori", func(t *testing.T) {
+		notDir := filepath.Join(t.TempDir(), "waapi-file")
+		if err := os.WriteFile(notDir, []byte("bukan direktori"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		systemDataDir = notDir
+		t.Setenv("WAAPI_DATA_DIR", "")
+
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load gagal: %v", err)
+		}
+		if cfg.DataDir != expectedHomeDir {
+			t.Fatalf("DataDir diharapkan %q, didapat %q", expectedHomeDir, cfg.DataDir)
+		}
+	})
+
+	t.Run("fallback ke HOME/.wa-api saat direktori sistem tidak dapat diakses", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("uji izin direktori POSIX 0000 hanya berlaku untuk user non-root di Unix")
+		}
+		lockedDir := filepath.Join(t.TempDir(), "locked")
+		if err := os.Mkdir(lockedDir, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(lockedDir, 0o700) })
+
+		systemDataDir = lockedDir
+		t.Setenv("WAAPI_DATA_DIR", "")
+
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load gagal: %v", err)
+		}
+		if cfg.DataDir != expectedHomeDir {
+			t.Fatalf("DataDir diharapkan %q, didapat %q", expectedHomeDir, cfg.DataDir)
+		}
+	})
 }

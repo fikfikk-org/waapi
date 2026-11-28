@@ -248,7 +248,7 @@ Pelajari struktur Envelope v2, verifikasi tanda tangan Go/PHP/Node/Python, penan
 | Variabel | Default | Keterangan |
 |---|---|---|
 | `WAAPI_PROFILE` | `lean` | Profil memori: `micro`, `lean`, atau `classic` |
-| `WAAPI_DATA_DIR` | `~/.wa-api` (`/var/lib/waapi` di unit systemd) | Lokasi `app.db`, `journal.db`, `wa.db`, `control.sock`, `backups/`, `tmp/` |
+| `WAAPI_DATA_DIR` | `/var/lib/waapi` bila tersedia & dapat diakses, selain itu `~/.wa-api` | Lokasi `app.db`, `journal.db`, `wa.db`, `control.sock`, `backups/`, `tmp/` |
 | `WAAPI_HTTP_ADDR` | `127.0.0.1:8080` | Alamat bind HTTP publik (letakkan di belakang Caddy/Nginx TLS) |
 | `WAAPI_METRICS_ADDR` | *(kosong / nonaktif)* | Bind listener Prometheus `/metrics` terpisah (mis. `127.0.0.1:9108`) |
 | `WAAPI_LOG_LEVEL` / `WAAPI_LOG_FORMAT` / `WAAPI_WA_LOG_LEVEL` | `info` / `text` / `warn` | Kontrol verbosity slog & filter/rate-limit log whatsmeow |
