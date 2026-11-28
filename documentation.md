@@ -161,7 +161,7 @@ flowchart TD
 | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `audit_log` (`app.db`) | Mencatat aksi mutasi control plane + pairing/settings HTTP dengan retensi `90 hari`                                          | Actor `"control:uid=<UID>"` dari `SO_PEERCRED` di Linux atau `"key:<key_id>"` di HTTP; tidak pernah mencatat token/secret mentah                       |
 | Socket control atomik  | `net.Listen` ke `.tmp` -> `chmod 0660` -> `os.Rename` ke `control.sock`                                                      | Meniadakan race permission sesuai `umask` saat startup daemon                                                                                          |
-| Backup & update binary | `waapi update` memverifikasi `checksums.txt` via tanda tangan Ed25519 (`checksums.txt.sig`) fail-closed sebelum unduh/pasang | Bila daemon hidup, memicu `POST /control/backup` (`VACUUM INTO` 3 DB perm `0600`, simpan maks 3 backup); `--insecure-no-verify` hanya untuk rilis lama |
+| Backup & update binary | `waapi update` memverifikasi `checksums.txt` via tanda tangan Ed25519 (`checksums.txt.sig`) bila tersedia, atau fallback ke verifikasi SHA-256 `checksums.txt` dengan peringatan jika `.sig` mengembalikan HTTP 404 | Tetap menolak jika `checksums.txt` hilang, hash SHA-256 tidak cocok, atau `.sig` ada namun tidak valid; bila daemon hidup, memicu `POST /control/backup` (`VACUUM INTO` 3 DB perm `0600`, simpan maks 3 backup) |
 
 ### Context Store + FTS5 (`journal.db`, Opt-In)
 

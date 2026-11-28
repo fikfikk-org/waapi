@@ -17,8 +17,8 @@
    - Setiap key mendukung `instance_id`, daftar `scopes` terpisah koma (`instances:read`, `pair`, `messages:send`, `messages:read`, `media:write`, `events:read`, `groups:read`, `groups:write`, `health:read`, `settings:admin`, `hooks:admin`, `mcp`, atau `*`), batas `rate_per_sec`, `expires_at`, rotasi dengan grace period (`waapi key rotate`), serta `KeyPolicy` (`reply_window`, `allowed_chats`, `first_contact`, `max_sends_per_hour`, `destructive`, `tools`).
 
 2. **Verifikasi Rilis Bertanda Tangan (`waapi update`)**
-   - Binary rilis diverifikasi secara _fail-closed_ memakai tanda tangan **Ed25519** (Base64 `StdEncoding`) pada berkas `checksums.txt.sig` atas `checksums.txt`.
-   - `releasePublicKeys` di [internal/cli/release_keys.go](internal/cli/release_keys.go) sengaja dikosongkan (`[]string{}`) hingga maintainer menanamkan public key resmi hasil `go run ./tools/sign -gen`. Tanpa public key tertanam atau `.sig` yang cocok, `waapi update` menolak memasang binary baru (kecuali flag eksplisit `--insecure-no-verify` untuk rilis v1 lama).
+   - Binary rilis diverifikasi memakai tanda tangan **Ed25519** (Base64 `StdEncoding`) pada `checksums.txt.sig` atas `checksums.txt` apabila berkas `.sig` tersedia, ditambah verifikasi hash **SHA-256** binary terhadap `checksums.txt`.
+   - Jika `checksums.txt.sig` mengembalikan HTTP `404` (misalnya rilis tanpa `WAAPI_RELEASE_ED25519_SEED`), `waapi update` mencetak peringatan dan melakukan fallback ke verifikasi SHA-256 `checksums.txt`. Update tetap ditolak apabila `checksums.txt` tidak ditemukan, hash SHA-256 tidak cocok, atau `.sig` ada tetapi tanda tangan Ed25519 tidak valid (termasuk saat `releasePublicKeys` di [internal/cli/release_keys.go](internal/cli/release_keys.go) belum ditanamkan). Flag `--insecure-no-verify` hanya untuk melewati verifikasi Ed25519 secara eksplisit.
    - Bila daemon hidup saat `waapi update`, CLI memicu snapshot database atomik (`POST /control/backup`) sebelum mengganti binary.
 
 3. **Control Plane Privat & Audit Log (`control.sock`)**

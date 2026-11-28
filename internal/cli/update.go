@@ -40,28 +40,71 @@ type githubRelease struct {
 	Prerelease  bool   `json:"prerelease"`
 }
 
+type updateOptions struct {
+	target           string
+	checkOnly        bool
+	listOnly         bool
+	force            bool
+	insecureNoVerify bool
+}
+
+// parseUpdateArgs mem-parse argumen waapi update dengan urutan bebas antara target versi dan flag.
+func parseUpdateArgs(args []string) (updateOptions, error) {
+	var opts updateOptions
+	var pos []string
+	var flagArgs []string
+
+	afterDashDash := false
+	for _, a := range args {
+		if afterDashDash {
+			pos = append(pos, a)
+			continue
+		}
+		if a == "--" {
+			afterDashDash = true
+			continue
+		}
+		if strings.HasPrefix(a, "-") && a != "-" {
+			flagArgs = append(flagArgs, a)
+			continue
+		}
+		pos = append(pos, a)
+	}
+
+	fs := flag.NewFlagSet("update", flag.ContinueOnError)
+	fs.BoolVar(&opts.checkOnly, "check", false, "hanya periksa apakah ada versi terbaru")
+	fs.BoolVar(&opts.listOnly, "list", false, "tampilkan daftar versi di GitHub & backup lokal")
+	fs.BoolVar(&opts.force, "force", false, "paksa pasang ulang walau versi sudah sama")
+	fs.BoolVar(&opts.insecureNoVerify, "insecure-no-verify", false, "lewati verifikasi tanda tangan Ed25519")
+	if err := fs.Parse(flagArgs); err != nil {
+		return opts, err
+	}
+	pos = append(pos, fs.Args()...)
+
+	if len(pos) > 1 {
+		return opts, fmt.Errorf("argumen berlebih: %q", pos[1])
+	}
+	if len(pos) == 1 {
+		opts.target = strings.TrimSpace(pos[0])
+	}
+	return opts, nil
+}
+
 // runUpdateCommand menangani waapi update [--check|--list|--force|--insecure-no-verify] [latest|vX.Y.Z].
 func runUpdateCommand(ctx context.Context, cfg *config.Config, args []string) error {
-	fs := flag.NewFlagSet("update", flag.ContinueOnError)
-	checkOnly := fs.Bool("check", false, "hanya periksa apakah ada versi terbaru")
-	listOnly := fs.Bool("list", false, "tampilkan daftar versi di GitHub & backup lokal")
-	force := fs.Bool("force", false, "paksa pasang ulang walau versi sudah sama")
-	insecureNoVerify := fs.Bool("insecure-no-verify", false, "lewati verifikasi tanda tangan Ed25519 (khusus rilis v1 tanpa .sig)")
-	if err := fs.Parse(args); err != nil {
+	opts, err := parseUpdateArgs(args)
+	if err != nil {
 		return err
 	}
 
-	if *listOnly {
+	if opts.listOnly {
 		return runListVersions(ctx, cfg)
 	}
-	if *checkOnly {
+	if opts.checkOnly {
 		return runCheckUpdate(ctx)
 	}
 
-	target := "latest"
-	if fs.NArg() > 0 {
-		target = strings.TrimSpace(fs.Arg(0))
-	}
+	target := opts.target
 	if target == "" || strings.EqualFold(target, "latest") {
 		rel, err := fetchLatestRelease(ctx)
 		if err != nil {
@@ -74,12 +117,12 @@ func runUpdateCommand(ctx context.Context, cfg *config.Config, args []string) er
 	}
 
 	currentTag := "v" + strings.TrimPrefix(Version, "v")
-	if target == currentTag && !*force {
+	if target == currentTag && !opts.force {
 		fmt.Printf("✔ waapi sudah berada di versi %s (gunakan --force untuk pasang ulang).\n", currentTag)
 		return nil
 	}
 
-	return installReleaseVersionWithOptions(ctx, cfg, target, *insecureNoVerify)
+	return installReleaseVersionWithOptions(ctx, cfg, target, opts.insecureNoVerify)
 }
 
 // runCheckUpdate memeriksa versi terbaru dari GitHub Releases dan membandingkannya dengan binary saat ini.
@@ -213,20 +256,24 @@ func installReleaseVersionWithOptions(ctx context.Context, cfg *config.Config, t
 	dlCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()
 
-	// 1. Unduh dan verifikasi tanda tangan checksums.txt secara fail-closed sebelum menyentuh binary.
+	// 1. Unduh checksums.txt dan verifikasi tanda tangan Ed25519 jika checksums.txt.sig tersedia.
 	sumBytes, sumErr := downloadBytesLimit(dlCtx, sumURL, maxChecksumsSize)
 	if !insecureNoVerify {
 		if sumErr != nil {
-			return fmt.Errorf("unduh checksums.txt gagal (fail-closed): %w", sumErr)
+			return fmt.Errorf("unduh checksums.txt gagal: %w", sumErr)
 		}
 		sigBytes, sigErr := downloadBytesLimit(dlCtx, sigURL, maxSigSize)
-		if sigErr != nil {
-			return fmt.Errorf("unduh checksums.txt.sig gagal (fail-closed): %w", sigErr)
+		switch {
+		case sigErr == nil:
+			if err := verifyReleaseSignature(sumBytes, string(sigBytes), releasePublicKeys); err != nil {
+				return err
+			}
+			fmt.Println("✔ Tanda tangan Ed25519 checksums.txt terverifikasi")
+		case isHTTPNotFound(sigErr):
+			fmt.Fprintln(os.Stderr, "⚠ checksums.txt.sig tidak tersedia; memverifikasi integritas binary menggunakan checksums.txt SHA-256.")
+		default:
+			return fmt.Errorf("unduh checksums.txt.sig gagal: %w", sigErr)
 		}
-		if err := verifyReleaseSignature(sumBytes, string(sigBytes), releasePublicKeys); err != nil {
-			return err
-		}
-		fmt.Println("✔ Tanda tangan Ed25519 checksums.txt terverifikasi")
 	} else {
 		fmt.Fprintln(os.Stderr, "PERINGATAN: --insecure-no-verify aktif; verifikasi tanda tangan Ed25519 dilewati.")
 	}
@@ -315,6 +362,20 @@ func backupDatabaseViaControl(ctx context.Context, cfg *config.Config) error {
 	return nil
 }
 
+type httpStatusError struct {
+	status int
+	url    string
+}
+
+func (e *httpStatusError) Error() string {
+	return fmt.Sprintf("HTTP %d untuk %s", e.status, e.url)
+}
+
+func isHTTPNotFound(err error) bool {
+	var stErr *httpStatusError
+	return errors.As(err, &stErr) && stErr.status == http.StatusNotFound
+}
+
 func downloadBytesLimit(ctx context.Context, url string, maxBytes int64) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -327,7 +388,7 @@ func downloadBytesLimit(ctx context.Context, url string, maxBytes int64) ([]byte
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d untuk %s", resp.StatusCode, url)
+		return nil, &httpStatusError{status: resp.StatusCode, url: url}
 	}
 	limited := io.LimitReader(resp.Body, maxBytes+1)
 	b, err := io.ReadAll(limited)

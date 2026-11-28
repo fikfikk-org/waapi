@@ -20,7 +20,7 @@ import (
 	"github.com/fikfikk-org/waapi/internal/store"
 )
 
-// TestVerifyRelease memverifikasi alur fail-closed waapi update (tanda tangan Ed25519 valid, checksum diubah, .sig hilang, dan --insecure-no-verify).
+// TestVerifyRelease memverifikasi alur verifikasi waapi update: tanda tangan Ed25519 valid, checksum diubah, fallback SHA-256 saat .sig 404, penolakan saat checksum tidak cocok/hilang atau .sig error non-404, serta --insecure-no-verify.
 func TestVerifyRelease(t *testing.T) {
 	assetName, err := releaseAssetName()
 	if err != nil {
@@ -46,14 +46,25 @@ func TestVerifyRelease(t *testing.T) {
 		case strings.HasSuffix(r.URL.Path, "/"+assetName):
 			_, _ = w.Write(payload)
 		case strings.HasSuffix(r.URL.Path, "/checksums.txt"):
-			if mode == "tampered_checksum" {
+			switch mode {
+			case "tampered_checksum", "missing_sig_bad_checksum":
 				_, _ = w.Write([]byte("deadbeef  " + assetName + "\n"))
+				return
+			case "missing_checksums":
+				w.WriteHeader(http.StatusNotFound)
 				return
 			}
 			_, _ = w.Write([]byte(checksumsText))
 		case strings.HasSuffix(r.URL.Path, "/checksums.txt.sig"):
-			if mode == "missing_sig" {
+			switch mode {
+			case "missing_sig", "missing_sig_bad_checksum":
 				w.WriteHeader(http.StatusNotFound)
+				return
+			case "sig_server_error":
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			case "invalid_sig":
+				_, _ = w.Write([]byte(base64.StdEncoding.EncodeToString(make([]byte, ed25519.SignatureSize)) + "\n"))
 				return
 			}
 			_, _ = w.Write([]byte(sigB64 + "\n"))
@@ -88,32 +99,140 @@ func TestVerifyRelease(t *testing.T) {
 		t.Fatalf("binary tidak diperbarui dengan payload baru")
 	}
 
-	// Kembalikan binary lama untuk uji kegagalan fail-closed
+	// Kembalikan binary lama untuk uji kegagalan
 	_ = os.WriteFile(targetBin, []byte("old-binary"), 0o755)
 
-	// 2. Checksums diubah (tanda tangan tidak cocok) -> gagal fail-closed
+	// 2. Checksums diubah (tanda tangan tidak cocok) -> gagal
 	mode = "tampered_checksum"
 	if err := installReleaseVersionWithOptions(ctx, cfg, "v2.0.0", false); err == nil {
-		t.Fatal("update dengan checksum diubah seharusnya gagal fail-closed")
+		t.Fatal("update dengan checksum diubah seharusnya gagal verifikasi tanda tangan")
 	}
 	gotBin, _ = os.ReadFile(targetBin)
 	if string(gotBin) != "old-binary" {
 		t.Fatal("binary lama tidak boleh berubah saat verifikasi tanda tangan gagal")
 	}
 
-	// 3. File .sig hilang -> gagal fail-closed
-	mode = "missing_sig"
+	// 3. File .sig tersedia tetapi tanda tangan Ed25519 tidak valid -> gagal
+	mode = "invalid_sig"
 	if err := installReleaseVersionWithOptions(ctx, cfg, "v2.0.0", false); err == nil {
-		t.Fatal("update tanpa .sig seharusnya gagal fail-closed")
+		t.Fatal("update dengan tanda tangan Ed25519 tidak valid seharusnya gagal")
 	}
 
-	// 4. File .sig hilang namun --insecure-no-verify aktif -> lulus dengan peringatan
+	// 4. File .sig gagal HTTP 500 (bukan 404) -> gagal
+	mode = "sig_server_error"
+	if err := installReleaseVersionWithOptions(ctx, cfg, "v2.0.0", false); err == nil {
+		t.Fatal("update dengan error HTTP 500 pada .sig seharusnya gagal")
+	}
+
+	// 5. File checksums.txt hilang (404) -> gagal
+	mode = "missing_checksums"
+	if err := installReleaseVersionWithOptions(ctx, cfg, "v2.0.0", false); err == nil {
+		t.Fatal("update tanpa checksums.txt seharusnya gagal")
+	}
+
+	// 6. File .sig hilang (404) tetapi checksums.txt tidak cocok -> gagal
+	mode = "missing_sig_bad_checksum"
+	if err := installReleaseVersionWithOptions(ctx, cfg, "v2.0.0", false); err == nil {
+		t.Fatal("update tanpa .sig dengan checksum SHA-256 tidak cocok seharusnya gagal")
+	}
+	gotBin, _ = os.ReadFile(targetBin)
+	if string(gotBin) != "old-binary" {
+		t.Fatal("binary lama tidak boleh berubah saat checksum SHA-256 tidak cocok")
+	}
+
+	// 7. File .sig hilang (404) dan checksums.txt SHA-256 cocok -> lulus fallback SHA-256
+	mode = "missing_sig"
+	if err := installReleaseVersionWithOptions(ctx, cfg, "v2.0.0", false); err != nil {
+		t.Fatalf("update tanpa .sig (404) seharusnya fallback ke verifikasi SHA-256 dan lulus, didapat %v", err)
+	}
+	gotBin, _ = os.ReadFile(targetBin)
+	if string(gotBin) != string(payload) {
+		t.Fatal("binary seharusnya diperbarui saat fallback verifikasi SHA-256 berhasil")
+	}
+
+	// 8. File .sig tidak valid tetapi --insecure-no-verify aktif -> lulus (tetap verifikasi SHA-256)
+	_ = os.WriteFile(targetBin, []byte("old-binary"), 0o755)
+	mode = "invalid_sig"
 	if err := installReleaseVersionWithOptions(ctx, cfg, "v2.0.0", true); err != nil {
-		t.Fatalf("--insecure-no-verify seharusnya meloloskan update meski tanpa .sig, didapat %v", err)
+		t.Fatalf("--insecure-no-verify seharusnya meloloskan update saat verifikasi Ed25519 dilewati, didapat %v", err)
 	}
 	gotBin, _ = os.ReadFile(targetBin)
 	if string(gotBin) != string(payload) {
 		t.Fatal("binary seharusnya diperbarui saat --insecure-no-verify")
+	}
+}
+
+// TestParseUpdateArgs memverifikasi flag update tetap ter-parse baik sebelum maupun sesudah target versi (termasuk format update:vX.Y.Z).
+func TestParseUpdateArgs(t *testing.T) {
+	cases := []struct {
+		name         string
+		args         []string
+		wantTarget   string
+		wantForce    bool
+		wantInsecure bool
+		wantCheck    bool
+		wantList     bool
+		wantErr      bool
+	}{
+		{
+			name:         "target di depan lalu flag",
+			args:         []string{"v2.0.1", "--insecure-no-verify", "--force"},
+			wantTarget:   "v2.0.1",
+			wantForce:    true,
+			wantInsecure: true,
+		},
+		{
+			name:         "flag di depan lalu target",
+			args:         []string{"--force", "--insecure-no-verify", "v2.0.1"},
+			wantTarget:   "v2.0.1",
+			wantForce:    true,
+			wantInsecure: true,
+		},
+		{
+			name:         "format update:latest dengan flag",
+			args:         []string{"latest", "--force"},
+			wantTarget:   "latest",
+			wantForce:    true,
+		},
+		{
+			name:      "hanya check",
+			args:      []string{"--check"},
+			wantCheck: true,
+		},
+		{
+			name:     "hanya list",
+			args:     []string{"--list"},
+			wantList: true,
+		},
+		{
+			name:    "flag tidak dikenal ditolak",
+			args:    []string{"v2.0.1", "--unknown-flag"},
+			wantErr: true,
+		},
+		{
+			name:    "argumen posisi berlebih ditolak",
+			args:    []string{"v2.0.1", "v2.0.2"},
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parseUpdateArgs(tc.args)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("diharapkan error untuk args %v, didapat %+v", tc.args, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("parseUpdateArgs(%v) gagal: %v", tc.args, err)
+			}
+			if got.target != tc.wantTarget || got.force != tc.wantForce || got.insecureNoVerify != tc.wantInsecure || got.checkOnly != tc.wantCheck || got.listOnly != tc.wantList {
+				t.Fatalf("parseUpdateArgs(%v) = %+v, diharapkan target=%q force=%v insecure=%v check=%v list=%v",
+					tc.args, got, tc.wantTarget, tc.wantForce, tc.wantInsecure, tc.wantCheck, tc.wantList)
+			}
+		})
 	}
 }
 
