@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/fikfikk-org/waapi/internal/control"
@@ -47,7 +49,11 @@ func runDoctor(ctx context.Context, ctrl *control.Client, args []string) error {
 	if asJSON {
 		return printJSON(rep)
 	}
+	printDoctor(os.Stdout, rep, stdoutIsTTY())
+	return nil
+}
 
+func printDoctor(w io.Writer, rep obs.DoctorReport, color bool) {
 	memLimit := rep.Env["GOMEMLIMIT"]
 	if memLimit == "" {
 		memLimit = "80MiB (default)"
@@ -59,19 +65,26 @@ func runDoctor(ctx context.Context, ctrl *control.Client, args []string) error {
 
 	total := totalInstances(rep.InstanceCount)
 
-	fmt.Printf("Daemon        running (pid %d, uptime %s)\n", rep.PID, formatDuration(rep.UptimeSec))
-	if rep.GovernorLevel != "" {
-		fmt.Printf("Governor      %s\n", rep.GovernorLevel)
+	if ver := formatDaemonVersion(rep.Version); ver != "" {
+		fmt.Fprintf(w, "Daemon        running %s (pid %d, uptime %s)\n", ver, rep.PID, formatDuration(rep.UptimeSec))
+	} else {
+		fmt.Fprintf(w, "Daemon        running (pid %d, uptime %s)\n", rep.PID, formatDuration(rep.UptimeSec))
 	}
-	fmt.Printf("RSS           %s   (hard target < 100 MB)\n", formatBytes(int64(rep.RSSBytes)))
-	fmt.Printf("Go heap       %s alloc / %s sys   (GOMEMLIMIT %s, GOGC %s)\n",
+	if rep.GovernorLevel != "" {
+		fmt.Fprintf(w, "Governor      %s\n", formatGovernorSummary(rep, color))
+	}
+	fmt.Fprintf(w, "RSS           %s   (hard target < 100 MB)\n", formatBytes(int64(rep.RSSBytes)))
+	fmt.Fprintf(w, "Go heap       %s alloc / %s sys   (GOMEMLIMIT %s, GOGC %s)\n",
 		formatBytes(int64(rep.HeapAlloc)), formatBytes(int64(rep.HeapSys)), memLimit, gogc)
-	fmt.Printf("Goroutines    %d\n", rep.Goroutines)
-	fmt.Printf("GC cycles     %d    (last pause %dµs)\n", rep.NumGC, rep.LastGCPauseNs/1000)
-	fmt.Printf("app.db        %s    WAL %s\n", formatBytes(rep.AppDBBytes), formatBytes(rep.AppWALBytes))
-	fmt.Printf("wa.db         %s    WAL %s\n", formatBytes(rep.WADBBytes), formatBytes(rep.WAWALBytes))
-	fmt.Printf("Outbox        %d pending\n", rep.OutboxPending)
-	fmt.Printf("Instances     %d total (%d connected · %d created · %d disconnected · %d logged_out · %d disabled)\n",
+	fmt.Fprintf(w, "Goroutines    %d\n", rep.Goroutines)
+	fmt.Fprintf(w, "GC cycles     %d    (last pause %dµs)\n", rep.NumGC, rep.LastGCPauseNs/1000)
+	fmt.Fprintf(w, "app.db        %s    WAL %s\n", formatBytes(rep.AppDBBytes), formatBytes(rep.AppWALBytes))
+	if rep.JournalDBBytes > 0 || rep.JournalWALBytes > 0 {
+		fmt.Fprintf(w, "journal.db    %s    WAL %s\n", formatBytes(rep.JournalDBBytes), formatBytes(rep.JournalWALBytes))
+	}
+	fmt.Fprintf(w, "wa.db         %s    WAL %s\n", formatBytes(rep.WADBBytes), formatBytes(rep.WAWALBytes))
+	fmt.Fprintf(w, "Outbox        %d pending\n", rep.OutboxPending)
+	fmt.Fprintf(w, "Instances     %d total (%d connected · %d created · %d disconnected · %d logged_out · %d disabled)\n",
 		total,
 		rep.InstanceCount["connected"],
 		rep.InstanceCount["created"],
@@ -79,7 +92,48 @@ func runDoctor(ctx context.Context, ctrl *control.Client, args []string) error {
 		rep.InstanceCount["logged_out"],
 		rep.InstanceCount["disabled"],
 	)
-	return nil
+}
+
+func formatDaemonVersion(v string) string {
+	s := strings.TrimSpace(v)
+	if s == "" {
+		return ""
+	}
+	if s == "dev" || strings.HasPrefix(s, "v") {
+		return s
+	}
+	return "v" + s
+}
+
+func formatGovernorSummary(rep obs.DoctorReport, color bool) string {
+	lvl := strings.ToLower(strings.TrimSpace(rep.GovernorLevel))
+	badge := colorize(color, governorColor(lvl), lvl)
+	if rep.GovernorBudgetBytes > 0 && rep.GovernorAnonBytes > 0 {
+		pct := int(float64(rep.GovernorAnonBytes)*100/float64(rep.GovernorBudgetBytes) + 0.5)
+		return fmt.Sprintf("%s (%s / %s anon · %d%%)",
+			badge,
+			formatBytes(rep.GovernorAnonBytes),
+			formatBytes(rep.GovernorBudgetBytes),
+			pct,
+		)
+	}
+	if rep.GovernorBudgetBytes > 0 {
+		return fmt.Sprintf("%s (budget %s)", badge, formatBytes(rep.GovernorBudgetBytes))
+	}
+	return badge
+}
+
+func governorColor(lvl string) string {
+	switch lvl {
+	case "green":
+		return ansiGreen
+	case "yellow":
+		return ansiYellow
+	case "red":
+		return ansiRed
+	default:
+		return ""
+	}
 }
 
 func printDeepDoctor(rep obs.DeepReport) {

@@ -9,23 +9,28 @@ import (
 
 // DoctorReport merangkum statistik kesehatan dan memori daemon dalam format v1.
 type DoctorReport struct {
-	PID           int               `json:"pid"`
-	UptimeSec     int64             `json:"uptime_sec"`
-	RSSBytes      uint64            `json:"rss_bytes"`
-	HeapAlloc     uint64            `json:"heap_alloc_bytes"`
-	HeapSys       uint64            `json:"heap_sys_bytes"`
-	SysBytes      uint64            `json:"sys_bytes"`
-	Goroutines    int               `json:"goroutines"`
-	NumGC         uint32            `json:"num_gc"`
-	LastGCPauseNs uint64            `json:"last_gc_pause_ns"`
-	AppDBBytes    int64             `json:"app_db_bytes"`
-	AppWALBytes   int64             `json:"app_wal_bytes"`
-	WADBBytes     int64             `json:"wa_db_bytes"`
-	WAWALBytes    int64             `json:"wa_wal_bytes"`
-	OutboxPending int               `json:"outbox_pending"`
-	InstanceCount map[string]int    `json:"instance_count"`
-	GovernorLevel string            `json:"governor_level,omitempty"`
-	Env           map[string]string `json:"env"`
+	Version             string            `json:"version,omitempty"`
+	PID                 int               `json:"pid"`
+	UptimeSec           int64             `json:"uptime_sec"`
+	RSSBytes            uint64            `json:"rss_bytes"`
+	HeapAlloc           uint64            `json:"heap_alloc_bytes"`
+	HeapSys             uint64            `json:"heap_sys_bytes"`
+	SysBytes            uint64            `json:"sys_bytes"`
+	Goroutines          int               `json:"goroutines"`
+	NumGC               uint32            `json:"num_gc"`
+	LastGCPauseNs       uint64            `json:"last_gc_pause_ns"`
+	AppDBBytes          int64             `json:"app_db_bytes"`
+	AppWALBytes         int64             `json:"app_wal_bytes"`
+	WADBBytes           int64             `json:"wa_db_bytes"`
+	WAWALBytes          int64             `json:"wa_wal_bytes"`
+	JournalDBBytes      int64             `json:"journal_db_bytes,omitempty"`
+	JournalWALBytes     int64             `json:"journal_wal_bytes,omitempty"`
+	OutboxPending       int               `json:"outbox_pending"`
+	InstanceCount       map[string]int    `json:"instance_count"`
+	GovernorLevel       string            `json:"governor_level,omitempty"`
+	GovernorAnonBytes   int64             `json:"governor_anon_bytes,omitempty"`
+	GovernorBudgetBytes int64             `json:"governor_budget_bytes,omitempty"`
+	Env                 map[string]string `json:"env"`
 }
 
 // Collect mengumpulkan metrik Go runtime dari runtime/metrics (tanpa ReadMemStats), RSS OS, dan ukuran file DB.
@@ -89,6 +94,11 @@ func formatGOGCEnv(gogc uint64) string {
 		return strconv.FormatUint(gogc, 10)
 	}
 	return ""
+}
+
+// FileSize mengembalikan ukuran berkas dalam byte atau 0 jika berkas tidak ada/gagal diakses.
+func FileSize(p string) int64 {
+	return fileSize(p)
 }
 
 func fileSize(p string) int64 {

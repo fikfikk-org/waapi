@@ -161,7 +161,6 @@ func (s *Server) uploadMediaRecord(ctx context.Context, instID string, r io.Read
 		"mime", uploaded.Meta.Mimetype,
 		"filename", uploaded.Meta.Filename,
 		"upload_url_ok", strings.TrimSpace(uploaded.Resp.URL) != "" && strings.TrimSpace(uploaded.Resp.DirectPath) != "",
-		"file_length", uploaded.Resp.FileLength,
 		"media_key_len", len(uploaded.Resp.MediaKey),
 		"enc_sha_len", len(uploaded.Resp.FileEncSHA256),
 		"file_sha_len", len(uploaded.Resp.FileSHA256),

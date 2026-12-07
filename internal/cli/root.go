@@ -124,18 +124,6 @@ func isHelp(arg string) bool {
 	return arg == "help" || arg == "-h" || arg == "--help"
 }
 
-func runLogs(ctx context.Context, args []string) error {
-	jArgs := []string{"-u", "waapi", "-f", "-n", "100"}
-	if len(args) > 0 && args[0] != "" {
-		jArgs = append(jArgs, "-g", args[0])
-	}
-	c := exec.CommandContext(ctx, "journalctl", jArgs...)
-	c.Stdout = os.Stdout
-	c.Stderr = os.Stderr
-	c.Stdin = os.Stdin
-	return c.Run()
-}
-
 // runUninstall menghentikan service systemd, menghapus binary/unit, dan opsional menghapus data (--purge).
 func runUninstall(ctx context.Context, cfg *config.Config, args []string) error {
 	purge := false
@@ -206,7 +194,7 @@ DAEMON, BACKUP, UPDATE & DIAGNOSTIK:
   waapi status | waapi doctor                  Cek pemakaian RAM (RSS/Heap), DB, & kesehatan daemon
   waapi doctor --deep [--json]                 Cek anatomi memori penuh (procfs, cgroup, THP, SQLite)
   waapi debug pprof <profil> [-o file]         Ambil profil pprof (heap|goroutine|goroutineleak|profile)
-  waapi logs [<id>]                            Pantau log service systemd (journalctl)
+  waapi logs [<id>] [opsi]                     Pantau log ringkas (-n N --since 1h --level warn --no-follow --raw)
   waapi update --check                         Cek apakah ada versi terbaru di GitHub Releases
   waapi update | waapi update:latest           Update ke versi terbaru (--force --insecure-no-verify)
   waapi update <versi> | waapi update:v2.0.0   Pasang versi spesifik dari GitHub Releases

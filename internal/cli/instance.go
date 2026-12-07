@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"reflect"
@@ -61,13 +62,17 @@ func runInstanceList(ctx context.Context, ctrl *control.Client) error {
 	if err := ctrl.DoJSON(reqCtx, http.MethodGet, "/control/instances", nil, &list); err != nil {
 		return err
 	}
+	return renderInstanceList(os.Stdout, list, stdoutIsTTY())
+}
+
+func renderInstanceList(w io.Writer, list []wa.InstanceStatus, color bool) error {
 	if len(list) == 0 {
-		fmt.Println("Belum ada instance. Buat dengan: waapi add <id>")
-		return nil
+		_, err := fmt.Fprintln(w, "Belum ada instance. Buat dengan: waapi add <id>")
+		return err
 	}
 
-	tw := newTabWriter(os.Stdout)
-	fmt.Fprintln(tw, "ID\tSTATUS\tJID\tRATE/MIN\tQUEUE\tWEBHOOK")
+	headers := []string{"ID", "STATUS", "HEALTH", "JID", "RATE/MIN", "QUEUE", "WEBHOOK"}
+	rows := make([][]tableCell, 0, len(list))
 	for _, it := range list {
 		jid := it.JID
 		if jid == "" {
@@ -77,10 +82,51 @@ func runInstanceList(ctx context.Context, ctrl *control.Client) error {
 		if wh == "" {
 			wh = "-"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%d\t%s\n",
-			it.ID, it.Status, jid, it.RatePerMin, it.QueueDepth, wh)
+		healthText, healthColor := formatInstanceHealthCell(it.Health)
+		rows = append(rows, []tableCell{
+			{text: it.ID},
+			{text: it.Status, color: statusColor(it.Status)},
+			{text: healthText, color: healthColor},
+			{text: jid},
+			{text: strconv.Itoa(it.RatePerMin)},
+			{text: strconv.Itoa(it.QueueDepth)},
+			{text: wh},
+		})
 	}
-	return tw.Flush()
+	return renderAlignedTable(w, headers, rows, color)
+}
+
+func statusColor(st string) string {
+	switch strings.ToLower(strings.TrimSpace(st)) {
+	case store.StatusConnected:
+		return ansiGreen
+	case store.StatusPairing, store.StatusDisconnected:
+		return ansiYellow
+	case store.StatusLoggedOut:
+		return ansiRed
+	case store.StatusDisabled, store.StatusCreated:
+		return ansiDim
+	default:
+		return ""
+	}
+}
+
+func formatInstanceHealthCell(h *wa.HealthSummary) (string, string) {
+	if h == nil || strings.TrimSpace(h.State) == "" {
+		return "-", ansiDim
+	}
+	state := strings.ToLower(strings.TrimSpace(h.State))
+	text := fmt.Sprintf("%s (%d)", state, h.Score)
+	switch state {
+	case "healthy":
+		return text, ansiGreen
+	case "cautious":
+		return text, ansiYellow
+	case "restricted", "suspended":
+		return text, ansiRed
+	default:
+		return text, ""
+	}
 }
 
 func runInstanceCreate(ctx context.Context, ctrl *control.Client, args []string) error {

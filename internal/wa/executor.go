@@ -108,16 +108,17 @@ func (m *Manager) executeWithSender(ctx context.Context, job *outbox.Job, deps C
 
 	msg, err := Compose(ctx, deps, job.Spec)
 	if err != nil {
-		if isMediaSpecType(job.Spec.Type) {
-			slog.Warn("penyusunan pesan media whatsapp gagal",
-				"instance", job.InstanceID,
-				"type", job.Spec.Type,
-				"to_jid", toJID.String(),
-				"message_id", job.WAID,
-				"upload_id", mediaUploadID(job.Spec.Media),
-				"err", err,
-			)
+		attrs := []any{
+			"instance", job.InstanceID,
+			"type", job.Spec.Type,
+			"to", toJID.String(),
+			"message_id", job.WAID,
+			"err", err,
 		}
+		if uid := mediaUploadID(job.Spec.Media); uid != "" {
+			attrs = append(attrs, "upload_id", uid)
+		}
+		slog.Warn("penyusunan pesan whatsapp gagal", attrs...)
 		return outbox.ExecResult{}, err
 	}
 
@@ -157,34 +158,43 @@ func (m *Manager) executeWithSender(ctx context.Context, job *outbox.Job, deps C
 		}
 	}
 
+	sendStart := time.Now()
 	resp, err := sendFn(ctx, toJID, msg, whatsmeow.SendRequestExtra{
 		ID: types.MessageID(job.WAID),
 	})
+	latencyMs := time.Since(sendStart).Milliseconds()
 	if err != nil {
-		if isMediaSpecType(job.Spec.Type) {
-			slog.Warn("kirim pesan media whatsapp gagal",
-				"instance", job.InstanceID,
-				"type", job.Spec.Type,
-				"to_jid", toJID.String(),
-				"message_id", job.WAID,
-				"upload_id", mediaUploadID(job.Spec.Media),
-				"file_length", mediaMessageFileLength(msg),
-				"err", err,
-			)
-		}
-		return outbox.ExecResult{}, toSendError(err)
-	}
-	if isMediaSpecType(job.Spec.Type) {
-		slog.Info("kirim pesan media whatsapp selesai",
+		attrs := []any{
 			"instance", job.InstanceID,
 			"type", job.Spec.Type,
-			"to_jid", toJID.String(),
+			"to", toJID.String(),
 			"message_id", job.WAID,
-			"upload_id", mediaUploadID(job.Spec.Media),
-			"file_length", mediaMessageFileLength(msg),
-			"server_ts", resp.Timestamp.Unix(),
-		)
+			"latency_ms", latencyMs,
+			"err", err,
+		}
+		if isMediaSpecType(job.Spec.Type) {
+			if uid := mediaUploadID(job.Spec.Media); uid != "" {
+				attrs = append(attrs, "upload_id", uid)
+			}
+			attrs = append(attrs, "bytes", mediaMessageFileLength(msg))
+		}
+		slog.Warn("kirim pesan whatsapp gagal", attrs...)
+		return outbox.ExecResult{}, toSendError(err)
 	}
+	okAttrs := []any{
+		"instance", job.InstanceID,
+		"type", job.Spec.Type,
+		"to", toJID.String(),
+		"message_id", job.WAID,
+		"latency_ms", latencyMs,
+	}
+	if isMediaSpecType(job.Spec.Type) {
+		okAttrs = append(okAttrs, "bytes", mediaMessageFileLength(msg))
+		if uid := mediaUploadID(job.Spec.Media); uid != "" {
+			okAttrs = append(okAttrs, "upload_id", uid)
+		}
+	}
+	slog.Info("kirim pesan whatsapp selesai", okAttrs...)
 	if rc, ok := deps.(*realComposeDeps); ok && rc.inst != nil {
 		rc.inst.recordActivity(time.Now())
 	}

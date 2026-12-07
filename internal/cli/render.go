@@ -8,9 +8,94 @@ import (
 	"strings"
 	"text/tabwriter"
 	"time"
+	"unicode/utf8"
 
 	"github.com/mdp/qrterminal/v3"
 )
+
+const (
+	ansiReset  = "\033[0m"
+	ansiDim    = "\033[2m"
+	ansiRed    = "\033[31m"
+	ansiGreen  = "\033[32m"
+	ansiYellow = "\033[33m"
+	ansiCyan   = "\033[36m"
+)
+
+// stdoutIsTTY memeriksa apakah stdout berupa terminal interaktif dan pewarnaan tidak dimatikan via NO_COLOR/TERM=dumb.
+func stdoutIsTTY() bool {
+	if os.Getenv("NO_COLOR") != "" || strings.EqualFold(os.Getenv("TERM"), "dumb") {
+		return false
+	}
+	fi, err := os.Stdout.Stat()
+	if err != nil {
+		return false
+	}
+	return (fi.Mode() & os.ModeCharDevice) != 0
+}
+
+// colorize membungkus teks dengan kode ANSI hanya jika color aktif dan kode tidak kosong.
+func colorize(color bool, code, s string) string {
+	if !color || code == "" || s == "" {
+		return s
+	}
+	return code + s + ansiReset
+}
+
+type tableCell struct {
+	text  string
+	color string
+}
+
+// renderAlignedTable mencetak tabel rata kiri berdasarkan lebar karakter terlihat sehingga kode ANSI tidak merusak perataan kolom.
+func renderAlignedTable(w io.Writer, headers []string, rows [][]tableCell, color bool) error {
+	widths := make([]int, len(headers))
+	for i, h := range headers {
+		widths[i] = utf8.RuneCountInString(h)
+	}
+	for _, row := range rows {
+		for i := 0; i < len(row) && i < len(widths); i++ {
+			if n := utf8.RuneCountInString(row[i].text); n > widths[i] {
+				widths[i] = n
+			}
+		}
+	}
+
+	var b strings.Builder
+	for i, h := range headers {
+		if i > 0 {
+			b.WriteString("   ")
+		}
+		b.WriteString(h)
+		if i < len(headers)-1 {
+			if pad := widths[i] - utf8.RuneCountInString(h); pad > 0 {
+				b.WriteString(strings.Repeat(" ", pad))
+			}
+		}
+	}
+	b.WriteByte('\n')
+
+	for _, row := range rows {
+		for i := 0; i < len(headers); i++ {
+			if i > 0 {
+				b.WriteString("   ")
+			}
+			var cell tableCell
+			if i < len(row) {
+				cell = row[i]
+			}
+			b.WriteString(colorize(color, cell.color, cell.text))
+			if i < len(headers)-1 {
+				if pad := widths[i] - utf8.RuneCountInString(cell.text); pad > 0 {
+					b.WriteString(strings.Repeat(" ", pad))
+				}
+			}
+		}
+		b.WriteByte('\n')
+	}
+	_, err := io.WriteString(w, b.String())
+	return err
+}
 
 // newTabWriter membuat tabwriter standar untuk output tabel CLI yang rapi.
 func newTabWriter(w io.Writer) *tabwriter.Writer {

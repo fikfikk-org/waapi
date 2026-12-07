@@ -270,6 +270,42 @@ func (s *Server) Handler() http.Handler {
 	return mux
 }
 
+type governorMetrics interface {
+	LastSample() governor.Sample
+	BudgetBytes() int64
+}
+
+func (s *Server) populateDoctorExtras(rep *obs.DoctorReport, govLevel string) {
+	if rep == nil {
+		return
+	}
+	rep.Version = s.version
+	rep.GovernorLevel = govLevel
+	if s.cfg != nil {
+		jPath := s.cfg.JournalDBPath()
+		rep.JournalDBBytes = obs.FileSize(jPath)
+		rep.JournalWALBytes = obs.FileSize(jPath + "-wal")
+	}
+	if gm, ok := s.gov.(governorMetrics); ok {
+		rep.GovernorBudgetBytes = gm.BudgetBytes()
+		anon := gm.LastSample().AnonBytes
+		if anon <= 0 {
+			// Fallback baca langsung sebelum tick sampling pertama governor (mis. uptime < 5 detik).
+			if cgDir, ok := obs.CgroupDir("/proc/self/cgroup", "/sys/fs/cgroup"); ok {
+				if cg, err := obs.ReadCgroupMem(cgDir); err == nil && cg.Stat.Anon > 0 {
+					anon = int64(cg.Stat.Anon)
+				}
+			}
+			if anon <= 0 {
+				if pm, err := obs.ReadProcStatus("/proc/self/status"); err == nil && pm.RssAnon > 0 {
+					anon = int64(pm.RssAnon)
+				}
+			}
+		}
+		rep.GovernorAnonBytes = anon
+	}
+}
+
 func (s *Server) handleDoctor(w http.ResponseWriter, r *http.Request) {
 	outbox, _ := s.store.CountOutbox(r.Context())
 	counts := s.wa.CountByStatus(r.Context())
@@ -289,7 +325,7 @@ func (s *Server) handleDoctor(w http.ResponseWriter, r *http.Request) {
 		}
 		rep := obs.CollectDeep(r.Context(), s.startedAt, s.cfg.AppDBPath(), s.cfg.WADBPath(), outbox, counts, dbs, s.version)
 		rep.GovernorLevel = govLevel
-		rep.Doctor.GovernorLevel = govLevel
+		s.populateDoctorExtras(&rep.Doctor, govLevel)
 		if s.journal != nil && s.store != nil {
 			if instances, err := s.store.ListInstances(r.Context()); err == nil {
 				whReports := make([]obs.WebhookInstanceReport, 0, len(instances))
@@ -331,7 +367,7 @@ func (s *Server) handleDoctor(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rep := obs.Collect(s.startedAt, s.cfg.AppDBPath(), s.cfg.WADBPath(), outbox, counts)
-	rep.GovernorLevel = govLevel
+	s.populateDoctorExtras(&rep, govLevel)
 	writeJSON(w, http.StatusOK, rep)
 }
 
