@@ -207,3 +207,81 @@ func TestConfig_DefaultDataDirFallback(t *testing.T) {
 		}
 	})
 }
+
+// TestConfig_MemoryBudgetSelarasGOMEMLIMIT memastikan budget governor otomatis mengikuti 80% GOMEMLIMIT
+// atau WAAPI_MEMORY_LIMIT_MIB bila WAAPI_MEMORY_BUDGET_MIB tidak disetel eksplisit.
+func TestConfig_MemoryBudgetSelarasGOMEMLIMIT(t *testing.T) {
+	t.Run("GOMEMLIMIT 80MiB tanpa profile menghasilkan budget 64 MiB", func(t *testing.T) {
+		t.Setenv("WAAPI_PROFILE", "")
+		t.Setenv("WAAPI_MEMORY_LIMIT_MIB", "")
+		t.Setenv("WAAPI_MEMORY_BUDGET_MIB", "")
+		t.Setenv("GOMEMLIMIT", "80MiB")
+
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load gagal: %v", err)
+		}
+		if cfg.MemoryBudgetMiB != 64 {
+			t.Fatalf("MemoryBudgetMiB diharapkan 64, didapat %d", cfg.MemoryBudgetMiB)
+		}
+	})
+
+	t.Run("WAAPI_MEMORY_BUDGET_MIB eksplisit tetap prioritas tertinggi", func(t *testing.T) {
+		t.Setenv("WAAPI_PROFILE", "")
+		t.Setenv("WAAPI_MEMORY_BUDGET_MIB", "50")
+		t.Setenv("GOMEMLIMIT", "80MiB")
+
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load gagal: %v", err)
+		}
+		if cfg.MemoryBudgetMiB != 50 {
+			t.Fatalf("MemoryBudgetMiB eksplisit diharapkan 50, didapat %d", cfg.MemoryBudgetMiB)
+		}
+	})
+
+	t.Run("tanpa GOMEMLIMIT mempertahankan default profil lean 22 MiB", func(t *testing.T) {
+		t.Setenv("WAAPI_PROFILE", "")
+		t.Setenv("WAAPI_MEMORY_LIMIT_MIB", "")
+		t.Setenv("WAAPI_MEMORY_BUDGET_MIB", "")
+		t.Setenv("GOMEMLIMIT", "")
+
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load gagal: %v", err)
+		}
+		if cfg.MemoryBudgetMiB != 22 {
+			t.Fatalf("MemoryBudgetMiB default lean diharapkan 22, didapat %d", cfg.MemoryBudgetMiB)
+		}
+	})
+
+	t.Run("GOMEMLIMIT off memakai default profil", func(t *testing.T) {
+		t.Setenv("WAAPI_PROFILE", "")
+		t.Setenv("WAAPI_MEMORY_LIMIT_MIB", "")
+		t.Setenv("WAAPI_MEMORY_BUDGET_MIB", "")
+		t.Setenv("GOMEMLIMIT", "off")
+
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load gagal: %v", err)
+		}
+		if cfg.MemoryBudgetMiB != 22 {
+			t.Fatalf("MemoryBudgetMiB untuk GOMEMLIMIT=off diharapkan 22, didapat %d", cfg.MemoryBudgetMiB)
+		}
+	})
+
+	t.Run("WAAPI_MEMORY_LIMIT_MIB tanpa GOMEMLIMIT menyesuaikan budget 80 persen", func(t *testing.T) {
+		t.Setenv("WAAPI_PROFILE", "")
+		t.Setenv("WAAPI_MEMORY_LIMIT_MIB", "60")
+		t.Setenv("WAAPI_MEMORY_BUDGET_MIB", "")
+		t.Setenv("GOMEMLIMIT", "")
+
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load gagal: %v", err)
+		}
+		if cfg.MemoryBudgetMiB != 48 {
+			t.Fatalf("MemoryBudgetMiB diharapkan 48, didapat %d", cfg.MemoryBudgetMiB)
+		}
+	})
+}

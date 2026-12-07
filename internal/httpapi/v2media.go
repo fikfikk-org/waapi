@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -123,10 +124,14 @@ func (s *Server) handleV2UploadMedia(w http.ResponseWriter, r *http.Request, _ *
 func (s *Server) uploadMediaRecord(ctx context.Context, instID string, r io.Reader, kind media.Kind, hint media.Hint) (media.UploadRecord, string, error) {
 	up, err := s.mediaDriver.UploaderFor(instID)
 	if err != nil {
+		slog.Warn("upload media ditolak: instance tidak siap",
+			"instance", instID, "kind", string(kind), "mime_hint", hint.Mimetype, "filename", hint.Filename, "err", err)
 		return media.UploadRecord{}, "", err
 	}
 	uploaded, err := s.mediaPipe.Upload(ctx, up, r, kind, hint)
 	if err != nil {
+		slog.Warn("upload media ke whatsapp gagal",
+			"instance", instID, "kind", string(kind), "mime_hint", hint.Mimetype, "filename", hint.Filename, "err", err)
 		return media.UploadRecord{}, "", err
 	}
 
@@ -143,8 +148,24 @@ func (s *Server) uploadMediaRecord(ctx context.Context, instID string, r io.Read
 		Filename:   uploaded.Meta.Filename,
 	})
 	if err != nil {
+		slog.Warn("simpan descriptor upload media gagal",
+			"instance", instID, "kind", string(kind), "bytes", uploaded.Meta.Size, "mime", uploaded.Meta.Mimetype, "err", err)
 		return media.UploadRecord{}, "", err
 	}
+
+	slog.Info("upload media whatsapp selesai",
+		"instance", instID,
+		"upload_id", rec.ID,
+		"kind", string(kind),
+		"bytes", uploaded.Meta.Size,
+		"mime", uploaded.Meta.Mimetype,
+		"filename", uploaded.Meta.Filename,
+		"upload_url_ok", strings.TrimSpace(uploaded.Resp.URL) != "" && strings.TrimSpace(uploaded.Resp.DirectPath) != "",
+		"file_length", uploaded.Resp.FileLength,
+		"media_key_len", len(uploaded.Resp.MediaKey),
+		"enc_sha_len", len(uploaded.Resp.FileEncSHA256),
+		"file_sha_len", len(uploaded.Resp.FileSHA256),
+	)
 
 	var shaHex string
 	if len(uploaded.Meta.SHA256) > 0 {

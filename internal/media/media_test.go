@@ -558,6 +558,74 @@ func TestUploads_TTLDanPrune(t *testing.T) {
 	}
 }
 
+// TestUploadStore_RoundTripFieldKriptografi memastikan seluruh field kriptografi whatsmeow.UploadResponse
+// (MediaKey, FileEncSHA256, FileSHA256, FileLength, StreamingSidecar) tersimpan dan terbaca kembali secara utuh.
+func TestUploadStore_RoundTripFieldKriptografi(t *testing.T) {
+	ctx := context.Background()
+	j, err := journal.Open(ctx, t.TempDir()+"/journal.db", store.DBOptions{MaxConns: 1})
+	if err != nil {
+		t.Fatalf("buka journal gagal: %v", err)
+	}
+	defer j.Close()
+
+	us := NewUploadStore(j.DB())
+	now := time.Unix(1796634676, 0)
+	mediaKey := bytes.Repeat([]byte{0x1a}, 32)
+	encSHA := bytes.Repeat([]byte{0x2b}, 32)
+	fileSHA := bytes.Repeat([]byte{0x3c}, 32)
+	sidecar := []byte{0xde, 0xad, 0xbe, 0xef, 0x01, 0x02, 0x03, 0x04}
+
+	saved, err := us.Put(ctx, UploadRecord{
+		InstanceID: "kostash",
+		Kind:       KindImage,
+		Mimetype:   "image/jpeg",
+		Size:       200569,
+		Resp: whatsmeow.UploadResponse{
+			URL:              "https://mmg.whatsapp.net/v/t62.7118-24/sample",
+			DirectPath:       "/v/t62.7118-24/sample",
+			Handle:           "hdl_123",
+			ObjectID:         "obj_456",
+			MediaKey:         mediaKey,
+			FileEncSHA256:    encSHA,
+			FileSHA256:       fileSHA,
+			FileLength:       200569,
+			StreamingSidecar: sidecar,
+		},
+		Width:     1080,
+		Height:    1920,
+		Filename:  "tagihan.jpg",
+		CreatedAt: now.UnixMilli(),
+		ExpiresAt: now.Add(24 * time.Hour).UnixMilli(),
+	})
+	if err != nil {
+		t.Fatalf("Put upload gagal: %v", err)
+	}
+
+	got, err := us.Get(ctx, "kostash", saved.ID, now)
+	if err != nil {
+		t.Fatalf("Get upload gagal: %v", err)
+	}
+	if got.Resp.URL != saved.Resp.URL || got.Resp.DirectPath != saved.Resp.DirectPath ||
+		got.Resp.Handle != "hdl_123" || got.Resp.ObjectID != "obj_456" {
+		t.Fatalf("metadata URL/Handle tidak cocok: %+v", got.Resp)
+	}
+	if !bytes.Equal(got.Resp.MediaKey, mediaKey) {
+		t.Fatalf("MediaKey hilang/berubah setelah round-trip SQLite: len=%d", len(got.Resp.MediaKey))
+	}
+	if !bytes.Equal(got.Resp.FileEncSHA256, encSHA) {
+		t.Fatalf("FileEncSHA256 hilang/berubah setelah round-trip SQLite: len=%d", len(got.Resp.FileEncSHA256))
+	}
+	if !bytes.Equal(got.Resp.FileSHA256, fileSHA) {
+		t.Fatalf("FileSHA256 hilang/berubah setelah round-trip SQLite: len=%d", len(got.Resp.FileSHA256))
+	}
+	if got.Resp.FileLength != 200569 {
+		t.Fatalf("FileLength diharapkan 200569, didapat %d", got.Resp.FileLength)
+	}
+	if !bytes.Equal(got.Resp.StreamingSidecar, sidecar) {
+		t.Fatalf("StreamingSidecar hilang/berubah setelah round-trip SQLite: len=%d", len(got.Resp.StreamingSidecar))
+	}
+}
+
 // BenchmarkUploadPipeline mengukur kinerja satu-pass streaming upload 1 MiB beserta alokasi memori.
 func BenchmarkUploadPipeline(b *testing.B) {
 	pipe := NewPipeline(Limits{

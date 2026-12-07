@@ -46,14 +46,15 @@ type Hint struct {
 
 // Meta menyimpan hasil sniffing header dan metadata pengiriman media.
 type Meta struct {
-	Mimetype string
-	Size     int64
-	SHA256   []byte
-	Width    uint32
-	Height   uint32
-	Seconds  uint32
-	PTT      bool
-	Filename string
+	Mimetype  string
+	Size      int64
+	SHA256    []byte
+	Width     uint32
+	Height    uint32
+	Seconds   uint32
+	PTT       bool
+	Filename  string
+	CreatedAt int64 // unix milidetik saat upload selesai (opsional)
 }
 
 // ValidateKind menormalisasi dan memvalidasi nilai Kind upload.

@@ -96,6 +96,7 @@ type Governor struct {
 	onTransition func(prev, next Level)
 
 	obsMu      sync.Mutex
+	lastSample Sample
 	level      atomic.Int32
 	actMu      sync.Mutex
 	actions    []actionEntry
@@ -119,6 +120,25 @@ func (g *Governor) Level() Level {
 	return Level(g.level.Load())
 }
 
+// LastSample mengembalikan sampel memori dan PSI terakhir yang dievaluasi Governor.
+func (g *Governor) LastSample() Sample {
+	if g == nil {
+		return Sample{}
+	}
+	g.obsMu.Lock()
+	s := g.lastSample
+	g.obsMu.Unlock()
+	return s
+}
+
+// BudgetBytes mengembalikan anggaran memori anonim Governor dalam satuan byte.
+func (g *Governor) BudgetBytes() int64 {
+	if g == nil {
+		return 0
+	}
+	return g.cfg.BudgetBytes
+}
+
 // Observe mengevaluasi satu Sample secara murni sesuai tabel transisi hysteresis tanpa menjalankan aksi eksternal.
 func (g *Governor) Observe(s Sample) Level {
 	if g == nil {
@@ -131,6 +151,7 @@ func (g *Governor) Observe(s Sample) Level {
 	}
 
 	g.obsMu.Lock()
+	g.lastSample = s
 	cur := Level(g.level.Load())
 	next := cur
 

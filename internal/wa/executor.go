@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"log/slog"
 	"net"
 	"strings"
 	"time"
@@ -107,6 +108,16 @@ func (m *Manager) executeWithSender(ctx context.Context, job *outbox.Job, deps C
 
 	msg, err := Compose(ctx, deps, job.Spec)
 	if err != nil {
+		if isMediaSpecType(job.Spec.Type) {
+			slog.Warn("penyusunan pesan media whatsapp gagal",
+				"instance", job.InstanceID,
+				"type", job.Spec.Type,
+				"to_jid", toJID.String(),
+				"message_id", job.WAID,
+				"upload_id", mediaUploadID(job.Spec.Media),
+				"err", err,
+			)
+		}
 		return outbox.ExecResult{}, err
 	}
 
@@ -150,12 +161,70 @@ func (m *Manager) executeWithSender(ctx context.Context, job *outbox.Job, deps C
 		ID: types.MessageID(job.WAID),
 	})
 	if err != nil {
+		if isMediaSpecType(job.Spec.Type) {
+			slog.Warn("kirim pesan media whatsapp gagal",
+				"instance", job.InstanceID,
+				"type", job.Spec.Type,
+				"to_jid", toJID.String(),
+				"message_id", job.WAID,
+				"upload_id", mediaUploadID(job.Spec.Media),
+				"file_length", mediaMessageFileLength(msg),
+				"err", err,
+			)
+		}
 		return outbox.ExecResult{}, toSendError(err)
+	}
+	if isMediaSpecType(job.Spec.Type) {
+		slog.Info("kirim pesan media whatsapp selesai",
+			"instance", job.InstanceID,
+			"type", job.Spec.Type,
+			"to_jid", toJID.String(),
+			"message_id", job.WAID,
+			"upload_id", mediaUploadID(job.Spec.Media),
+			"file_length", mediaMessageFileLength(msg),
+			"server_ts", resp.Timestamp.Unix(),
+		)
 	}
 	if rc, ok := deps.(*realComposeDeps); ok && rc.inst != nil {
 		rc.inst.recordActivity(time.Now())
 	}
 	return outbox.ExecResult{ServerTS: resp.Timestamp}, nil
+}
+
+func isMediaSpecType(t string) bool {
+	switch strings.ToLower(strings.TrimSpace(t)) {
+	case "image", "video", "audio", "document", "sticker":
+		return true
+	default:
+		return false
+	}
+}
+
+func mediaUploadID(ref *outbox.MediaRef) string {
+	if ref == nil {
+		return ""
+	}
+	return ref.UploadID
+}
+
+func mediaMessageFileLength(msg *waE2E.Message) uint64 {
+	if msg == nil {
+		return 0
+	}
+	switch {
+	case msg.ImageMessage != nil:
+		return msg.ImageMessage.GetFileLength()
+	case msg.DocumentMessage != nil:
+		return msg.DocumentMessage.GetFileLength()
+	case msg.VideoMessage != nil:
+		return msg.VideoMessage.GetFileLength()
+	case msg.AudioMessage != nil:
+		return msg.AudioMessage.GetFileLength()
+	case msg.StickerMessage != nil:
+		return msg.StickerMessage.GetFileLength()
+	default:
+		return 0
+	}
 }
 
 type realComposeDeps struct {
@@ -213,13 +282,14 @@ func (d *realComposeDeps) Media(ctx context.Context, ref outbox.MediaRef, kind s
 		return media.Uploaded{
 			Resp: rec.Resp,
 			Meta: media.Meta{
-				Mimetype: rec.Mimetype,
-				Size:     rec.Size,
-				Width:    rec.Width,
-				Height:   rec.Height,
-				Seconds:  rec.Seconds,
-				PTT:      rec.PTT,
-				Filename: rec.Filename,
+				Mimetype:  rec.Mimetype,
+				Size:      rec.Size,
+				Width:     rec.Width,
+				Height:    rec.Height,
+				Seconds:   rec.Seconds,
+				PTT:       rec.PTT,
+				Filename:  rec.Filename,
+				CreatedAt: rec.CreatedAt,
 			},
 		}, nil
 	}

@@ -150,7 +150,19 @@ func Load() (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	memBudgetMiB, err := envInt("WAAPI_MEMORY_BUDGET_MIB", pv.MemoryBudgetMiB)
+	defaultBudgetMiB := pv.MemoryBudgetMiB
+	// Selaraskan budget bawaan governor (80% batas memori) ketika operator menyetel GOMEMLIMIT atau WAAPI_MEMORY_LIMIT_MIB
+	// tanpa menyetel WAAPI_MEMORY_BUDGET_MIB agar governor tidak memicu level Red palsu pada unit dengan GOMEMLIMIT lebih tinggi.
+	if strings.TrimSpace(os.Getenv("WAAPI_MEMORY_BUDGET_MIB")) == "" {
+		if goMemMiB, ok := parseGoMemLimitMiB(os.Getenv("GOMEMLIMIT")); ok {
+			if goMemMiB != pv.MemoryLimitMiB {
+				defaultBudgetMiB = max(1, (goMemMiB*80)/100)
+			}
+		} else if strings.TrimSpace(os.Getenv("WAAPI_MEMORY_LIMIT_MIB")) != "" && memMiB != pv.MemoryLimitMiB {
+			defaultBudgetMiB = max(1, (memMiB*80)/100)
+		}
+	}
+	memBudgetMiB, err := envInt("WAAPI_MEMORY_BUDGET_MIB", defaultBudgetMiB)
 	if err != nil {
 		return nil, err
 	}
@@ -425,4 +437,42 @@ func envEnum(key, def string, allowed ...string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("%s harus salah satu dari (%s), didapat %q", key, strings.Join(allowed, "|"), v)
+}
+
+// parseGoMemLimitMiB mem-parse nilai env GOMEMLIMIT sesuai format resmi runtime Go (B, KiB, MiB, GiB, TiB) ke satuan MiB.
+func parseGoMemLimitMiB(raw string) (int, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" || s == "off" {
+		return 0, false
+	}
+	var mult int64 = 1
+	switch {
+	case strings.HasSuffix(s, "TiB"):
+		mult = 1 << 40
+		s = strings.TrimSuffix(s, "TiB")
+	case strings.HasSuffix(s, "GiB"):
+		mult = 1 << 30
+		s = strings.TrimSuffix(s, "GiB")
+	case strings.HasSuffix(s, "MiB"):
+		mult = 1 << 20
+		s = strings.TrimSuffix(s, "MiB")
+	case strings.HasSuffix(s, "KiB"):
+		mult = 1 << 10
+		s = strings.TrimSuffix(s, "KiB")
+	case strings.HasSuffix(s, "B"):
+		mult = 1
+		s = strings.TrimSuffix(s, "B")
+	}
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || n <= 0 {
+		return 0, false
+	}
+	if n > (1<<62)/mult {
+		return 0, false
+	}
+	mib := (n * mult) >> 20
+	if mib < 2 {
+		return 0, false
+	}
+	return int(mib), true
 }

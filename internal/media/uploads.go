@@ -21,13 +21,55 @@ var (
 	ErrUploadExpired = errors.New("upload media sudah kedaluwarsa")
 )
 
+// storedUploadResponse menyalin seluruh field whatsmeow.UploadResponse termasuk field kriptografi
+// yang bertag json:"-" pada tipe asli whatsmeow agar tidak hilang saat dipersist ke journal.db.
+type storedUploadResponse struct {
+	URL              string `json:"url"`
+	DirectPath       string `json:"direct_path"`
+	Handle           string `json:"handle,omitempty"`
+	ObjectID         string `json:"object_id,omitempty"`
+	MediaKey         []byte `json:"media_key,omitempty"`
+	FileEncSHA256    []byte `json:"file_enc_sha256,omitempty"`
+	FileSHA256       []byte `json:"file_sha256,omitempty"`
+	FileLength       uint64 `json:"file_length,omitempty"`
+	StreamingSidecar []byte `json:"streaming_sidecar,omitempty"`
+}
+
+func toStoredUploadResponse(r whatsmeow.UploadResponse) storedUploadResponse {
+	return storedUploadResponse{
+		URL:              r.URL,
+		DirectPath:       r.DirectPath,
+		Handle:           r.Handle,
+		ObjectID:         r.ObjectID,
+		MediaKey:         r.MediaKey,
+		FileEncSHA256:    r.FileEncSHA256,
+		FileSHA256:       r.FileSHA256,
+		FileLength:       r.FileLength,
+		StreamingSidecar: r.StreamingSidecar,
+	}
+}
+
+func (r storedUploadResponse) toWhatsmeow() whatsmeow.UploadResponse {
+	return whatsmeow.UploadResponse{
+		URL:              r.URL,
+		DirectPath:       r.DirectPath,
+		Handle:           r.Handle,
+		ObjectID:         r.ObjectID,
+		MediaKey:         r.MediaKey,
+		FileEncSHA256:    r.FileEncSHA256,
+		FileSHA256:       r.FileSHA256,
+		FileLength:       r.FileLength,
+		StreamingSidecar: r.StreamingSidecar,
+	}
+}
+
 type uploadDescriptorBlob struct {
-	Resp     whatsmeow.UploadResponse `json:"resp"`
-	Width    uint32                   `json:"width,omitempty"`
-	Height   uint32                   `json:"height,omitempty"`
-	Seconds  uint32                   `json:"seconds,omitempty"`
-	PTT      bool                     `json:"ptt,omitempty"`
-	Filename string                   `json:"filename,omitempty"`
+	Resp     storedUploadResponse `json:"resp"`
+	Width    uint32               `json:"width,omitempty"`
+	Height   uint32               `json:"height,omitempty"`
+	Seconds  uint32               `json:"seconds,omitempty"`
+	PTT      bool                 `json:"ptt,omitempty"`
+	Filename string               `json:"filename,omitempty"`
 }
 
 // UploadRecord merepresentasikan satu descriptor upload media yang disimpan di journal.db.
@@ -77,7 +119,7 @@ func (s *UploadStore) Put(ctx context.Context, rec UploadRecord) (UploadRecord, 
 	}
 
 	blob, err := json.Marshal(uploadDescriptorBlob{
-		Resp:     rec.Resp,
+		Resp:     toStoredUploadResponse(rec.Resp),
 		Width:    rec.Width,
 		Height:   rec.Height,
 		Seconds:  rec.Seconds,
@@ -135,7 +177,7 @@ func (s *UploadStore) Get(ctx context.Context, instanceID, uploadID string, now 
 		return nil, fmt.Errorf("decode descriptor upload: %w", err)
 	}
 	rec.Kind = Kind(kind)
-	rec.Resp = decoded.Resp
+	rec.Resp = decoded.Resp.toWhatsmeow()
 	rec.Width = decoded.Width
 	rec.Height = decoded.Height
 	rec.Seconds = decoded.Seconds

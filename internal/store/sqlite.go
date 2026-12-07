@@ -101,6 +101,7 @@ func Open(ctx context.Context, dbPath string, opts ...DBOptions) (*Store, error)
 		MaxConns:    2,
 		CacheKiB:    512,
 		IdleTimeout: 5 * time.Minute,
+		TxLock:      "immediate",
 		Sync:        "NORMAL",
 	}
 	if len(opts) > 0 {

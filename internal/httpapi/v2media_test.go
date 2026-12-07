@@ -16,6 +16,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/textproto"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -31,6 +32,7 @@ import (
 	"github.com/fikfikk-org/waapi/internal/store"
 	"github.com/fikfikk-org/waapi/internal/wa"
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/proto/waMmsRetry"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
@@ -540,4 +542,204 @@ func (a *atomicBoolOrSpec) get() (string, string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.kind, a.uploadID
+}
+
+// uploadStoreComposeDeps menjembatani UploadStore nyata ke wa.Compose untuk uji regresi end-to-end media v1.
+type uploadStoreComposeDeps struct {
+	instanceID string
+	store      *media.UploadStore
+}
+
+func (d *uploadStoreComposeDeps) BuildPollCreation(string, []string, int) *waE2E.Message { return nil }
+func (d *uploadStoreComposeDeps) BuildReaction(types.JID, types.JID, types.MessageID, string) *waE2E.Message {
+	return nil
+}
+func (d *uploadStoreComposeDeps) BuildEdit(types.JID, types.MessageID, *waE2E.Message) *waE2E.Message {
+	return nil
+}
+func (d *uploadStoreComposeDeps) BuildRevoke(types.JID, types.JID, types.MessageID) *waE2E.Message {
+	return nil
+}
+func (d *uploadStoreComposeDeps) OwnJID() types.JID {
+	return types.NewJID("6281315793349", types.DefaultUserServer)
+}
+func (d *uploadStoreComposeDeps) Quoted(context.Context, string, string) (wa.QuotedInfo, bool) {
+	return wa.QuotedInfo{}, false
+}
+func (d *uploadStoreComposeDeps) Media(ctx context.Context, ref outbox.MediaRef, _ string) (media.Uploaded, error) {
+	rec, err := d.store.Get(ctx, d.instanceID, ref.UploadID, time.Now())
+	if err != nil {
+		return media.Uploaded{}, err
+	}
+	return media.Uploaded{
+		Resp: rec.Resp,
+		Meta: media.Meta{
+			Mimetype:  rec.Mimetype,
+			Size:      rec.Size,
+			Width:     rec.Width,
+			Height:    rec.Height,
+			Seconds:   rec.Seconds,
+			PTT:       rec.PTT,
+			Filename:  rec.Filename,
+			CreatedAt: rec.CreatedAt,
+		},
+	}, nil
+}
+
+// newTypedMultipartBody membuat payload multipart dengan Content-Type eksplisit pada part file sesuai format klien KostASH.
+func newTypedMultipartBody(t *testing.T, fields []struct{ k, v string }, fileField, fileName, contentType string, fileBytes []byte) ([]byte, string) {
+	t.Helper()
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	for _, f := range fields {
+		if err := mw.WriteField(f.k, f.v); err != nil {
+			t.Fatalf("WriteField %s gagal: %v", f.k, err)
+		}
+	}
+	h := make(textproto.MIMEHeader)
+	h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="%s"; filename="%s"`, fileField, fileName))
+	h.Set("Content-Type", contentType)
+	pw, err := mw.CreatePart(h)
+	if err != nil {
+		t.Fatalf("CreatePart file gagal: %v", err)
+	}
+	if _, err := pw.Write(fileBytes); err != nil {
+		t.Fatalf("tulis payload file gagal: %v", err)
+	}
+	if err := mw.Close(); err != nil {
+		t.Fatalf("tutup multipart writer gagal: %v", err)
+	}
+	return buf.Bytes(), mw.FormDataContentType()
+}
+
+// TestV1MediaKostASHFormat_EndToEndProtobuf memverifikasi alur penuh POST /v1/instances/{id}/messages/media
+// dengan urutan part KostASH (to, type, filename, caption markdown, file) hingga Compose protobuf ImageMessage & DocumentMessage.
+func TestV1MediaKostASHFormat_EndToEndProtobuf(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	cfg := &config.Config{DataDir: tmp, MediaMaxBytes: 1 << 20, DocumentMaxBytes: 2 << 20}
+	cfg.Normalize()
+	_ = cfg.EnsureDirs()
+
+	st, _ := store.Open(ctx, filepath.Join(tmp, "app.db"))
+	t.Cleanup(func() { _ = st.Close() })
+	authMgr, _ := auth.NewManager(ctx, st)
+	waMgr, _ := wa.NewManager(ctx, cfg, st, nil)
+	t.Cleanup(func() { _ = waMgr.Close() })
+	_, _ = waMgr.Create(ctx, "kostash", 60, false)
+
+	j, _ := journal.Open(ctx, filepath.Join(tmp, "journal.db"), store.DBOptions{MaxConns: 2, TxLock: "immediate"})
+	t.Cleanup(func() { _ = j.Close() })
+	upStore := media.NewUploadStore(j.DB())
+	pipe := media.NewPipeline(media.Limits{
+		MediaMaxBytes:    cfg.MediaMaxBytes,
+		DocumentMaxBytes: cfg.DocumentMaxBytes,
+		TmpDir:           cfg.TmpDir(),
+	})
+	drv := &fakeMediaDriver{}
+
+	var (
+		mu       sync.Mutex
+		composed []*waE2E.Message
+	)
+	exec := &apiFakeExecutor{
+		ready:  map[string]bool{"kostash": true},
+		paired: map[string]bool{"kostash": true},
+		execFn: func(ctx context.Context, job *outbox.Job) (outbox.ExecResult, error) {
+			deps := &uploadStoreComposeDeps{instanceID: job.InstanceID, store: upStore}
+			msg, err := wa.Compose(ctx, deps, job.Spec)
+			if err != nil {
+				return outbox.ExecResult{}, err
+			}
+			mu.Lock()
+			composed = append(composed, msg)
+			mu.Unlock()
+			return outbox.ExecResult{ServerTS: time.Unix(1796634685, 0)}, nil
+		},
+	}
+
+	outSvc := outbox.NewService(outbox.NewSQLiteStore(j.DB()), j, exec, nil, nil, outbox.Options{
+		DisableSendJitter: true,
+	})
+	t.Cleanup(outSvc.Stop)
+	outSvc.StartScheduler(ctx, "kostash")
+
+	key, _, _ := authMgr.Create(ctx, "kostash-client", "")
+	h := NewHandler(authMgr, waMgr,
+		WithDB(st.DB),
+		WithJournal(j),
+		WithOutbox(outSvc),
+		WithMedia(pipe, upStore),
+		withMediaDriver(drv, media.NewRetryWaiter()),
+		withV1WaitTimeout(5*time.Second),
+	)
+
+	// 1. Kirim image JPEG dengan caption multiline markdown WA sesuai format klien KostASH.
+	jpgBytes := makeTestJPEG(320, 240)
+	captionWA := "*Tagihan KostASH*\nPeriode _Dec-26_\nTotal: Rp 1.500.000"
+	imgBody, imgCT := newTypedMultipartBody(t, []struct{ k, v string }{
+		{k: "to", v: "6282264148251"},
+		{k: "type", v: "image"},
+		{k: "filename", v: "tagihan_Dec-26_Yuda_1796634676.jpg"},
+		{k: "caption", v: captionWA},
+	}, "file", "tagihan_Dec-26_Yuda_1796634676.jpg", "image/jpeg", jpgBytes)
+
+	rImg := httptest.NewRequest(http.MethodPost, "/v1/instances/kostash/messages/media", bytes.NewReader(imgBody))
+	rImg.Header.Set("X-API-Key", key)
+	rImg.Header.Set("Content-Type", imgCT)
+	wImg := httptest.NewRecorder()
+	h.ServeHTTP(wImg, rImg)
+	if wImg.Code != http.StatusOK {
+		t.Fatalf("POST /v1/messages/media image gagal: %d %s", wImg.Code, wImg.Body.String())
+	}
+
+	// 2. Kirim document PNG sesuai pengetesan curl live.
+	pngBytes := makeTestPNG(128, 128)
+	docBody, docCT := newTypedMultipartBody(t, []struct{ k, v string }{
+		{k: "to", v: "6282264148251"},
+		{k: "type", v: "document"},
+		{k: "filename", v: "tes.png"},
+		{k: "caption", v: "Tes 2: document langsung waapi"},
+	}, "file", "tes.png", "image/png", pngBytes)
+
+	rDoc := httptest.NewRequest(http.MethodPost, "/v1/instances/kostash/messages/media", bytes.NewReader(docBody))
+	rDoc.Header.Set("X-API-Key", key)
+	rDoc.Header.Set("Content-Type", docCT)
+	wDoc := httptest.NewRecorder()
+	h.ServeHTTP(wDoc, rDoc)
+	if wDoc.Code != http.StatusOK {
+		t.Fatalf("POST /v1/messages/media document gagal: %d %s", wDoc.Code, wDoc.Body.String())
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(composed) != 2 {
+		t.Fatalf("diharapkan 2 pesan media ter-compose, didapat %d", len(composed))
+	}
+
+	imgMsg := composed[0].GetImageMessage()
+	if imgMsg == nil {
+		t.Fatal("pesan pertama harus berupa ImageMessage")
+	}
+	if len(imgMsg.GetMediaKey()) != 32 || len(imgMsg.GetFileEncSHA256()) != 32 || len(imgMsg.GetFileSHA256()) != 32 ||
+		imgMsg.GetFileLength() != uint64(len(jpgBytes)) || imgMsg.GetMediaKeyTimestamp() <= 0 ||
+		imgMsg.GetMimetype() != "image/jpeg" || imgMsg.GetCaption() != captionWA ||
+		imgMsg.GetWidth() != 320 || imgMsg.GetHeight() != 240 {
+		t.Fatalf("protobuf ImageMessage tidak lengkap: key=%d enc=%d sha=%d len=%d ts=%d mime=%q caption=%q",
+			len(imgMsg.GetMediaKey()), len(imgMsg.GetFileEncSHA256()), len(imgMsg.GetFileSHA256()),
+			imgMsg.GetFileLength(), imgMsg.GetMediaKeyTimestamp(), imgMsg.GetMimetype(), imgMsg.GetCaption())
+	}
+
+	docMsg := composed[1].GetDocumentMessage()
+	if docMsg == nil {
+		t.Fatal("pesan kedua harus berupa DocumentMessage")
+	}
+	if len(docMsg.GetMediaKey()) != 32 || len(docMsg.GetFileEncSHA256()) != 32 || len(docMsg.GetFileSHA256()) != 32 ||
+		docMsg.GetFileLength() != uint64(len(pngBytes)) || docMsg.GetMediaKeyTimestamp() <= 0 ||
+		docMsg.GetMimetype() != "image/png" || docMsg.GetFileName() != "tes.png" ||
+		docMsg.GetCaption() != "Tes 2: document langsung waapi" {
+		t.Fatalf("protobuf DocumentMessage tidak lengkap: key=%d enc=%d sha=%d len=%d ts=%d mime=%q file=%q",
+			len(docMsg.GetMediaKey()), len(docMsg.GetFileEncSHA256()), len(docMsg.GetFileSHA256()),
+			docMsg.GetFileLength(), docMsg.GetMediaKeyTimestamp(), docMsg.GetMimetype(), docMsg.GetFileName())
+	}
 }

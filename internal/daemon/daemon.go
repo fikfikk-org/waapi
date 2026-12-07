@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -142,6 +143,7 @@ func Run(ctx context.Context, cfg *config.Config) error {
 	st, err := store.Open(ctx, cfg.AppDBPath(), store.DBOptions{
 		MaxConns: 2,
 		CacheKiB: cfg.AppCacheKiB,
+		TxLock:   "immediate",
 	})
 	if err != nil {
 		return fmt.Errorf("buka app.db: %w", err)
@@ -182,7 +184,21 @@ func Run(ctx context.Context, cfg *config.Config) error {
 		BudgetBytes: int64(cfg.MemoryBudgetMiB) << 20,
 	}, governor.NewProcSampler("", "", ""))
 	gov.SetOnTransition(func(prev, next governor.Level) {
-		slog.Warn("perubahan level tekanan memori governor", "from", prev.String(), "to", next.String())
+		s := gov.LastSample()
+		budget := gov.BudgetBytes()
+		var ratio float64
+		if budget > 0 && s.AnonBytes > 0 {
+			ratio = float64(s.AnonBytes) / float64(budget)
+		}
+		slog.Warn("perubahan level tekanan memori governor",
+			"from", prev.String(),
+			"to", next.String(),
+			"anon_mib", math.Round(float64(s.AnonBytes)/(1<<20)*10)/10,
+			"budget_mib", budget>>20,
+			"ratio", math.Round(ratio*1000)/1000,
+			"psi_some", s.PSISomeAvg10,
+			"psi_full", s.PSIFullAvg10,
+		)
 	})
 
 	whSvc := webhook.NewService(j, tc, dead, nil, nil, webhook.Options{
@@ -469,6 +485,8 @@ func Run(ctx context.Context, cfg *config.Config) error {
 		"control", cfg.ControlSocket(),
 		"data_dir", cfg.DataDir,
 		"metrics", cfg.MetricsAddr,
+		"profile", string(cfg.Profile),
+		"memory_budget_mib", cfg.MemoryBudgetMiB,
 	)
 
 	select {

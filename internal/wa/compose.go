@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/fikfikk-org/waapi/internal/jid"
 	"github.com/fikfikk-org/waapi/internal/media"
@@ -73,15 +74,16 @@ func Compose(ctx context.Context, d ComposeDeps, spec outbox.Spec) (*waE2E.Messa
 			return nil, mErr
 		}
 		rec := media.UploadRecord{
-			Kind:     media.Kind(upKind),
-			Mimetype: up.Meta.Mimetype,
-			Size:     up.Meta.Size,
-			Resp:     up.Resp,
-			Width:    up.Meta.Width,
-			Height:   up.Meta.Height,
-			Seconds:  up.Meta.Seconds,
-			PTT:      up.Meta.PTT,
-			Filename: up.Meta.Filename,
+			Kind:      media.Kind(upKind),
+			Mimetype:  up.Meta.Mimetype,
+			Size:      up.Meta.Size,
+			Resp:      up.Resp,
+			Width:     up.Meta.Width,
+			Height:    up.Meta.Height,
+			Seconds:   up.Meta.Seconds,
+			PTT:       up.Meta.PTT,
+			Filename:  up.Meta.Filename,
+			CreatedAt: up.Meta.CreatedAt,
 		}
 		ci := resolveContextInfo(ctx, d, toJID.String(), spec)
 		return buildMediaE2EFromRecord(spec, rec, ci)
@@ -242,23 +244,32 @@ func buildMediaE2EFromRecord(spec outbox.Spec, rec media.UploadRecord, ci *waE2E
 	if fileLen == 0 && rec.Size > 0 {
 		fileLen = uint64(rec.Size)
 	}
+	// Tolak lebih awal jika descriptor hasil upload tidak membawa field kriptografi lengkap agar pesan media tidak hilang diam-diam di sisi penerima.
+	if err := validateUploadedMediaRecord(rec, fileLen); err != nil {
+		return nil, &outbox.SendError{Transient: false, Code: "media_invalid", Err: err}
+	}
+	mediaKeyTS := rec.CreatedAt / 1000
+	if mediaKeyTS <= 0 {
+		mediaKeyTS = time.Now().Unix()
+	}
 
 	switch strings.ToLower(strings.TrimSpace(spec.Type)) {
 	case "image":
 		return &waE2E.Message{
 			ImageMessage: &waE2E.ImageMessage{
-				URL:           proto.String(rec.Resp.URL),
-				DirectPath:    proto.String(rec.Resp.DirectPath),
-				MediaKey:      rec.Resp.MediaKey,
-				Mimetype:      proto.String(rec.Mimetype),
-				FileEncSHA256: rec.Resp.FileEncSHA256,
-				FileSHA256:    rec.Resp.FileSHA256,
-				FileLength:    proto.Uint64(fileLen),
-				Width:         optUint32(rec.Width),
-				Height:        optUint32(rec.Height),
-				Caption:       optString(mSpec.Caption),
-				JPEGThumbnail: thumb,
-				ContextInfo:   ci,
+				URL:               proto.String(rec.Resp.URL),
+				DirectPath:        proto.String(rec.Resp.DirectPath),
+				MediaKey:          rec.Resp.MediaKey,
+				MediaKeyTimestamp: proto.Int64(mediaKeyTS),
+				Mimetype:          proto.String(rec.Mimetype),
+				FileEncSHA256:     rec.Resp.FileEncSHA256,
+				FileSHA256:        rec.Resp.FileSHA256,
+				FileLength:        proto.Uint64(fileLen),
+				Width:             optUint32(rec.Width),
+				Height:            optUint32(rec.Height),
+				Caption:           optString(mSpec.Caption),
+				JPEGThumbnail:     thumb,
+				ContextInfo:       ci,
 			},
 		}, nil
 
@@ -269,21 +280,22 @@ func buildMediaE2EFromRecord(spec outbox.Spec, rec media.UploadRecord, ci *waE2E
 		}
 		return &waE2E.Message{
 			VideoMessage: &waE2E.VideoMessage{
-				URL:              proto.String(rec.Resp.URL),
-				DirectPath:       proto.String(rec.Resp.DirectPath),
-				MediaKey:         rec.Resp.MediaKey,
-				Mimetype:         proto.String(rec.Mimetype),
-				FileEncSHA256:    rec.Resp.FileEncSHA256,
-				FileSHA256:       rec.Resp.FileSHA256,
-				FileLength:       proto.Uint64(fileLen),
-				Seconds:          optUint32(secs),
-				GifPlayback:      optBool(mSpec.GIF),
-				StreamingSidecar: rec.Resp.StreamingSidecar,
-				Width:            optUint32(rec.Width),
-				Height:           optUint32(rec.Height),
-				Caption:          optString(mSpec.Caption),
-				JPEGThumbnail:    thumb,
-				ContextInfo:      ci,
+				URL:               proto.String(rec.Resp.URL),
+				DirectPath:        proto.String(rec.Resp.DirectPath),
+				MediaKey:          rec.Resp.MediaKey,
+				MediaKeyTimestamp: proto.Int64(mediaKeyTS),
+				Mimetype:          proto.String(rec.Mimetype),
+				FileEncSHA256:     rec.Resp.FileEncSHA256,
+				FileSHA256:        rec.Resp.FileSHA256,
+				FileLength:        proto.Uint64(fileLen),
+				Seconds:           optUint32(secs),
+				GifPlayback:       optBool(mSpec.GIF),
+				StreamingSidecar:  rec.Resp.StreamingSidecar,
+				Width:             optUint32(rec.Width),
+				Height:            optUint32(rec.Height),
+				Caption:           optString(mSpec.Caption),
+				JPEGThumbnail:     thumb,
+				ContextInfo:       ci,
 			},
 		}, nil
 
@@ -295,16 +307,17 @@ func buildMediaE2EFromRecord(spec outbox.Spec, rec media.UploadRecord, ci *waE2E
 		ptt := mSpec.PTT || rec.PTT
 		return &waE2E.Message{
 			AudioMessage: &waE2E.AudioMessage{
-				URL:           proto.String(rec.Resp.URL),
-				DirectPath:    proto.String(rec.Resp.DirectPath),
-				MediaKey:      rec.Resp.MediaKey,
-				Mimetype:      proto.String(rec.Mimetype),
-				FileEncSHA256: rec.Resp.FileEncSHA256,
-				FileSHA256:    rec.Resp.FileSHA256,
-				FileLength:    proto.Uint64(fileLen),
-				Seconds:       optUint32(secs),
-				PTT:           optBool(ptt),
-				ContextInfo:   ci,
+				URL:               proto.String(rec.Resp.URL),
+				DirectPath:        proto.String(rec.Resp.DirectPath),
+				MediaKey:          rec.Resp.MediaKey,
+				MediaKeyTimestamp: proto.Int64(mediaKeyTS),
+				Mimetype:          proto.String(rec.Mimetype),
+				FileEncSHA256:     rec.Resp.FileEncSHA256,
+				FileSHA256:        rec.Resp.FileSHA256,
+				FileLength:        proto.Uint64(fileLen),
+				Seconds:           optUint32(secs),
+				PTT:               optBool(ptt),
+				ContextInfo:       ci,
 			},
 		}, nil
 
@@ -318,39 +331,68 @@ func buildMediaE2EFromRecord(spec outbox.Spec, rec media.UploadRecord, ci *waE2E
 		}
 		return &waE2E.Message{
 			DocumentMessage: &waE2E.DocumentMessage{
-				URL:           proto.String(rec.Resp.URL),
-				DirectPath:    proto.String(rec.Resp.DirectPath),
-				MediaKey:      rec.Resp.MediaKey,
-				Mimetype:      proto.String(rec.Mimetype),
-				FileEncSHA256: rec.Resp.FileEncSHA256,
-				FileSHA256:    rec.Resp.FileSHA256,
-				FileLength:    proto.Uint64(fileLen),
-				FileName:      proto.String(name),
-				Title:         proto.String(name),
-				Caption:       optString(mSpec.Caption),
-				ContextInfo:   ci,
+				URL:               proto.String(rec.Resp.URL),
+				DirectPath:        proto.String(rec.Resp.DirectPath),
+				MediaKey:          rec.Resp.MediaKey,
+				MediaKeyTimestamp: proto.Int64(mediaKeyTS),
+				Mimetype:          proto.String(rec.Mimetype),
+				FileEncSHA256:     rec.Resp.FileEncSHA256,
+				FileSHA256:        rec.Resp.FileSHA256,
+				FileLength:        proto.Uint64(fileLen),
+				FileName:          proto.String(name),
+				Title:             proto.String(name),
+				Caption:           optString(mSpec.Caption),
+				ContextInfo:       ci,
 			},
 		}, nil
 
 	case "sticker":
 		return &waE2E.Message{
 			StickerMessage: &waE2E.StickerMessage{
-				URL:           proto.String(rec.Resp.URL),
-				DirectPath:    proto.String(rec.Resp.DirectPath),
-				MediaKey:      rec.Resp.MediaKey,
-				Mimetype:      proto.String("image/webp"),
-				FileEncSHA256: rec.Resp.FileEncSHA256,
-				FileSHA256:    rec.Resp.FileSHA256,
-				FileLength:    proto.Uint64(fileLen),
-				Width:         optUint32(rec.Width),
-				Height:        optUint32(rec.Height),
-				ContextInfo:   ci,
+				URL:               proto.String(rec.Resp.URL),
+				DirectPath:        proto.String(rec.Resp.DirectPath),
+				MediaKey:          rec.Resp.MediaKey,
+				MediaKeyTimestamp: proto.Int64(mediaKeyTS),
+				Mimetype:          proto.String("image/webp"),
+				FileEncSHA256:     rec.Resp.FileEncSHA256,
+				FileSHA256:        rec.Resp.FileSHA256,
+				FileLength:        proto.Uint64(fileLen),
+				Width:             optUint32(rec.Width),
+				Height:            optUint32(rec.Height),
+				ContextInfo:       ci,
 			},
 		}, nil
 
 	default:
 		return nil, invalidSpecErr(outbox.ErrInvalidSpec)
 	}
+}
+
+// validateUploadedMediaRecord memastikan field URL dan kriptografi media WhatsApp terisi lengkap sebelum Compose mengirim protobuf.
+func validateUploadedMediaRecord(rec media.UploadRecord, fileLen uint64) error {
+	var missing []string
+	if strings.TrimSpace(rec.Resp.URL) == "" {
+		missing = append(missing, "url")
+	}
+	if strings.TrimSpace(rec.Resp.DirectPath) == "" {
+		missing = append(missing, "direct_path")
+	}
+	if len(rec.Resp.MediaKey) == 0 {
+		missing = append(missing, "media_key")
+	}
+	if len(rec.Resp.FileEncSHA256) == 0 {
+		missing = append(missing, "file_enc_sha256")
+	}
+	if len(rec.Resp.FileSHA256) == 0 {
+		missing = append(missing, "file_sha256")
+	}
+	if fileLen == 0 {
+		missing = append(missing, "file_length")
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("descriptor media tidak lengkap (%s)", strings.Join(missing, ", "))
+	}
+	return nil
 }
 
 func buildContactVCard(c outbox.Contact) string {

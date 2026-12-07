@@ -163,10 +163,13 @@ func NewManager(ctx context.Context, cfg *config.Config, st *store.Store, wh *we
 
 	waLogger := logx.WALogger(slog.Default(), "wa", logx.ParseLevel(cfg.WALogLevel))
 
+	// Gunakan _txlock=immediate agar transaksi dekripsi/identitas whatsmeow menunggu via busy_timeout
+	// alih-alih gagal seketika dengan SQLITE_BUSY_SNAPSHOT (517) saat ada penulisan konkuren.
 	waDB, err := store.OpenDB(ctx, cfg.WADBPath(), store.DBOptions{
-		MaxConns:    3,
+		MaxConns:    2,
 		CacheKiB:    cfg.WACacheKiB,
 		IdleTimeout: 5 * time.Minute,
+		TxLock:      "immediate",
 	})
 	if err != nil {
 		return nil, fmt.Errorf("buka wa.db: %w", err)

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 )
@@ -259,5 +260,67 @@ func TestUpdateInstanceStatus_PairedAt(t *testing.T) {
 	inst3, err := st.GetInstance(ctx, "sales")
 	if err != nil || inst3.PairedAt <= oldPaired {
 		t.Fatalf("ganti JID harus me-reset paired_at menjadi lebih baru dari %d, didapat %d", oldPaired, inst3.PairedAt)
+	}
+}
+
+// TestOpenDB_TxLockImmediateHindariBusySnapshot mensimulasikan pola transaksi read-then-write konkuren
+// seperti DoDecryptionTxn whatsmeow untuk memastikan TxLock immediate tidak pernah memicu SQLITE_BUSY_SNAPSHOT (517).
+func TestOpenDB_TxLockImmediateHindariBusySnapshot(t *testing.T) {
+	ctx := context.Background()
+	db, err := OpenDB(ctx, filepath.Join(t.TempDir(), "wa.db"), DBOptions{
+		MaxConns: 2,
+		CacheKiB: 512,
+		TxLock:   "immediate",
+	})
+	if err != nil {
+		t.Fatalf("OpenDB gagal: %v", err)
+	}
+	defer db.Close()
+
+	if _, err := db.ExecContext(ctx, `CREATE TABLE identities (addr TEXT PRIMARY KEY, key BLOB)`); err != nil {
+		t.Fatalf("buat tabel uji gagal: %v", err)
+	}
+
+	const workers = 6
+	const iters = 25
+	var wg sync.WaitGroup
+	errCh := make(chan error, workers*iters)
+
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func(workerID int) {
+			defer wg.Done()
+			for i := 0; i < iters; i++ {
+				tx, err := db.BeginTx(ctx, nil)
+				if err != nil {
+					errCh <- err
+					return
+				}
+				var cnt int
+				if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM identities`).Scan(&cnt); err != nil {
+					_ = tx.Rollback()
+					errCh <- err
+					return
+				}
+				if _, err := tx.ExecContext(ctx,
+					`INSERT OR REPLACE INTO identities (addr, key) VALUES (?, ?)`,
+					"43667083530302_1:0", []byte{byte(workerID), byte(i)},
+				); err != nil {
+					_ = tx.Rollback()
+					errCh <- err
+					return
+				}
+				if err := tx.Commit(); err != nil {
+					errCh <- err
+					return
+				}
+			}
+		}(w)
+	}
+
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatalf("transaksi konkuren dengan TxLock immediate tidak boleh gagal (mis. error 517): %v", err)
 	}
 }
