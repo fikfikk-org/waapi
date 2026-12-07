@@ -612,10 +612,12 @@ func (s *Service) runScheduler(ctx context.Context, instanceID string, wake <-ch
 			if serverTS.IsZero() {
 				serverTS = doneAt
 			}
+			// Catat ke context store sebelum MarkSent mengubah status menjadi sent di SQLite
+			// agar pemanggil Wait(StatusSent) langsung melihat hasil simpan/edit/revoke tanpa race condition.
+			if s.opt.ContextStore != nil {
+				s.recordSentContext(ctx, job, serverTS)
+			}
 			if sentJob, mErr := s.st.MarkSent(ctx, job.ID, serverTS, doneAt); mErr == nil {
-				if s.opt.ContextStore != nil {
-					s.recordSentContext(ctx, sentJob, serverTS)
-				}
 				if s.gov != nil {
 					s.gov.Record(ctx, sentJob, Outcome{Success: true, Attempts: attempts})
 				}
