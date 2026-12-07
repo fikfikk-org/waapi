@@ -2,6 +2,14 @@
 
 Seluruh perubahan penting pada `waapi` dicatat di berkas ini.
 
+## [2.0.4]
+
+### Peningkatan
+- **Format Ringkas & Filter `waapi logs` (`internal/cli/logs.go`)**: menghilangkan timestamp ganda systemd (`--output=cat`), mem-parse `slog` teks & JSON ke format 1 baris berwarna (otomatis nonaktif saat di-pipe), menambahkan opsi `-n`, `--since` (`30m`/`2h`/`7d`), `--level`, `--no-follow`, `--raw`, serta filter instance eksak.
+- **Log Pengiriman Pesan Keluar (`internal/wa/executor.go`, `internal/httpapi/v2media.go`)**: mencatat seluruh tipe pesan keluar (`text`, `image`, `document`, dll.) secara ringkas (`type`, `to`, `message_id`, `latency_ms`, `bytes`) tanpa mencatat isi pesan/caption.
+- **Ringkasan `waapi status` (`internal/obs/metrics.go`, `internal/control/server.go`, `internal/cli/doctor.go`)**: menampilkan versi daemon aktif, ukuran `journal.db` + WAL, dan rasio memori anonim terhadap budget governor (`anon / budget`).
+- **Tabel `waapi list` (`internal/cli/instance.go`, `internal/cli/render.go`)**: menambahkan kolom `HEALTH` Guardian serta pewarnaan status/health berbasis TTY dengan perataan kolom presisi.
+
 ## [2.0.3]
 
 ### Perbaikan

@@ -7,10 +7,10 @@ import (
 	"testing"
 )
 
-// TestHelp_Golden memverifikasi output waapi --help identik dengan golden file dan versi default adalah 2.0.3.
+// TestHelp_Golden memverifikasi output waapi --help identik dengan golden file dan versi default adalah 2.0.4.
 func TestHelp_Golden(t *testing.T) {
-	if Version != "2.0.3" {
-		t.Fatalf("Version default diharapkan 2.0.3, didapat %q", Version)
+	if Version != "2.0.4" {
+		t.Fatalf("Version default diharapkan 2.0.4, didapat %q", Version)
 	}
 
 	verOut, err := captureStdout(t, func() error {
@@ -19,7 +19,7 @@ func TestHelp_Golden(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Execute version gagal: %v", err)
 	}
-	if strings.TrimSpace(verOut) != "waapi v2.0.3" {
+	if strings.TrimSpace(verOut) != "waapi v2.0.4" {
 		t.Fatalf("output waapi version tidak sesuai: %q", verOut)
 	}
 
