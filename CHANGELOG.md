@@ -2,6 +2,13 @@
 
 Seluruh perubahan penting pada `waapi` dicatat di berkas ini.
 
+## [2.0.3]
+
+### Perbaikan
+- **Persistensi Field Kriptografi Upload Media (`internal/media/uploads.go`, `internal/wa/compose.go`)**: menyimpan seluruh 9 field `whatsmeow.UploadResponse` (`media_key`, `file_enc_sha256`, `file_sha256`, `file_length`, `streaming_sidecar`) secara eksplisit di `journal.db` agar tidak terhapus oleh tag `json:"-"` saat marshal, menambahkan `MediaKeyTimestamp` serta validasi fail-fast (`media_invalid`), dan menambahkan log diagnostik terstruktur untuk upload & kirim media.
+- **SQLite Lock `517` (`internal/wa/manager.go`, `internal/store/sqlite.go`, `internal/daemon/daemon.go`)**: mengaktifkan `_txlock=immediate` pada `wa.db` (`MaxConns: 2`) dan `app.db` untuk menghilangkan `SQLITE_BUSY_SNAPSHOT (517)` saat transaksi dekripsi/identitas `whatsmeow` berjalan konkuren.
+- **Budget Memory Governor Selaras `GOMEMLIMIT` (`internal/config/config.go`, `internal/governor/governor.go`, `internal/daemon/daemon.go`)**: menyelaraskan default `MemoryBudgetMiB` otomatis ke 80% `GOMEMLIMIT` / `WAAPI_MEMORY_LIMIT_MIB` saat `WAAPI_MEMORY_BUDGET_MIB` tidak disetel eksplisit, serta mencatat metrik `anon_mib`, `budget_mib`, `ratio`, dan PSI pada setiap transisi level governor.
+
 ## [2.0.2]
 
 ### Perbaikan
